@@ -2,7 +2,7 @@
 
 The pinned server sends the bridge player's saved sendspin_static_delay to the
 Cast receiver as syncDelay, including after config changes. Its provisional
-bridge role advertises no SET_STATIC_DELAY command, so the normal settings
+bridge role advertises neither SET_OUTPUT_DELAY nor SET_STATIC_DELAY, so the normal settings
 entry is otherwise absent while the Cast receiver is idle. The receiver's
 documented range is 0..5000 ms; this patch does not claim that other bridges
 support the same control.
@@ -17,9 +17,8 @@ MARKER = "# trooperthorn: sendspin_cast_delay"
 MODULE = "music_assistant.providers.sendspin.player"
 
 ANCHOR = (
-    "        if (\n"
-    "            player_role is not None\n"
-    "            and PlayerCommand.SET_STATIC_DELAY in player_role.state_supported_commands\n"
+    "        if player_role is not None and not _OUTPUT_DELAY_COMMANDS.isdisjoint(\n"
+    "            player_role.state_supported_commands\n"
     "        ):\n"
     "            entries.append(\n"
 )
@@ -34,7 +33,7 @@ REPLACEMENT = (
     "            cast_bridge\n"
     "            or (\n"
     "                player_role is not None\n"
-    "                and PlayerCommand.SET_STATIC_DELAY in player_role.state_supported_commands\n"
+    "                and not _OUTPUT_DELAY_COMMANDS.isdisjoint(player_role.state_supported_commands)\n"
     "            )\n"
     "        ):\n"
     "            entries.append(\n"

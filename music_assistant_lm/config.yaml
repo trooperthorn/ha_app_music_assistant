@@ -15,6 +15,7 @@ hassio_api: true
 hassio_role: manager
 discovery:
 - music_assistant
+- mcp
 auth_api: true
 host_network: true
 ingress: true
@@ -34,6 +35,7 @@ backup_exclude:
 - cache.db
 - collage_images/*
 - .cache/*
+- library.db.backup
 - webrtc_private_key.pem
 stage: stable
 tmpfs: true

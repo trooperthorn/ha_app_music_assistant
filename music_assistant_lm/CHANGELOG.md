@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-02
+
+- Fork frontend v2026.12.01.1 -> v2026.12.02.1
+
+## 2026-12-01
+
+- Music Assistant server 2.10.4 -> 2.10.14
+- Fork frontend v2026.09.23.2 -> v2026.12.01.1
+- Upstream app config.yaml refreshed
+- aiosendspin 9.1.1 -> 11.0.0 (pinned by the server); the Sendspin output delay compatibility patch is retired because aiosendspin now supports the current spec natively
+
 ## 2026-09-29
 
 - Upstream app config.yaml refreshed

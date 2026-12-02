@@ -1,8 +1,10 @@
 """Advertise the group-switch command implemented by pinned aiosendspin.
 
-aiosendspin 9.1.1 handles controller `switch` at the client role and cycles
+aiosendspin handles controller `switch` at the client role and cycles
 through playing groups. MA's controller command list omits the capability,
 so spec-compliant clients must refuse to send it until this is advertised.
+aiosendspin's controller group role also adds `switch` to the advertised set
+itself, so this edit only keeps MA's own list consistent with what is sent.
 """
 
 from __future__ import annotations
@@ -12,12 +14,13 @@ from pathlib import Path
 
 MARKER = "# trooperthorn: sendspin_controller_switch"
 MODULE = "music_assistant.providers.sendspin.player"
-ANCHOR = "    MediaCommand.SEEK,\n    MediaCommand.SEEK_RELATIVE,\n]\n\n# Config constants for Sendspin audio format\n"
+# the end of SUPPORTED_GROUP_COMMANDS; the test checks SWITCH lands in that list
+ANCHOR = "    MediaCommand.SEEK,\n    MediaCommand.SEEK_RELATIVE,\n]\n"
 REPLACEMENT = (
     "    MediaCommand.SEEK,\n"
     "    MediaCommand.SEEK_RELATIVE,\n"
     f"    MediaCommand.SWITCH,  {MARKER}\n"
-    "]\n\n# Config constants for Sendspin audio format\n"
+    "]\n"
 )
 
 

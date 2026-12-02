@@ -59,43 +59,43 @@ EDITS: dict[str, list[tuple[str, str]]] = {
         # Parse the optional local-only prefix outside the skip-on-error block: an invalid
         # strict request must fail closed rather than be turned into a skipped item.
         (
-            "        for item in media_list:\n"
-            "            try:\n",
-            "        for item in media_list:\n"
-            f"            steer_uri, strict_provider = self._play_source_steer(item)  {MARKER}\n"
-            "            try:\n",
+            "            for item in media_list:\n"
+            "                try:\n",
+            "            for item in media_list:\n"
+            f"                steer_uri, strict_provider = self._play_source_steer(item)  {MARKER}\n"
+            "                try:\n",
         ),
         # the uri as the caller wrote it, before it resolves to the library item
         (
-            "                media_item: MediaItemType | ItemMapping | BrowseFolder\n"
-            "                if isinstance(item, str):\n"
-            "                    media_item = await self.mass.music.get_item_by_uri(item)\n",
-            "                media_item: MediaItemType | ItemMapping | BrowseFolder\n"
-            "                if isinstance(item, str):\n"
-            "                    media_item = await self.mass.music.get_item_by_uri(steer_uri)\n",
+            "                    media_item: MediaItemType | ItemMapping | BrowseFolder\n"
+            "                    if isinstance(item, str):\n"
+            "                        media_item = await self.mass.music.get_item_by_uri(item)\n",
+            "                    media_item: MediaItemType | ItemMapping | BrowseFolder\n"
+            "                    if isinstance(item, str):\n"
+            "                        media_item = await self.mass.music.get_item_by_uri(steer_uri)\n",
         ),
         (
-            "                if isinstance(media_item, ItemMapping):\n"
-            "                    # Resolve any ItemMapping to its full media item, exactly as the str-uri\n",
-            f"                if steer_uri is None:  {MARKER}\n"
-            '                    steer_uri = getattr(media_item, "uri", None)\n'
-            "                steer_provider = self._play_source_provider(\n"
-            "                    steer_uri, strict_provider\n"
-            "                )\n"
-            "                if isinstance(media_item, ItemMapping):\n"
-            "                    # Resolve any ItemMapping to its full media item, exactly as the str-uri\n",
+            "                    if isinstance(media_item, ItemMapping):\n"
+            "                        # Resolve any ItemMapping to its full media item, exactly as the str-uri\n",
+            f"                    if steer_uri is None:  {MARKER}\n"
+            '                        steer_uri = getattr(media_item, "uri", None)\n'
+            "                    steer_provider = self._play_source_provider(\n"
+            "                        steer_uri, strict_provider\n"
+            "                    )\n"
+            "                    if isinstance(media_item, ItemMapping):\n"
+            "                        # Resolve any ItemMapping to its full media item, exactly as the str-uri\n",
         ),
         # every item the request produced carries its source
         (
-            "                    media_items += resolved_items\n"
-            "                    if plays_next_track:\n"
-            "                        play_next_items += resolved_items\n",
-            "                    media_items += resolved_items\n"
-            f"                    if steer_provider:  {MARKER}\n"
-            "                        steer_value = (steer_provider, strict_provider is not None)\n"
-            "                        steered.update((id(x), steer_value) for x in resolved_items)\n"
-            "                    if plays_next_track:\n"
-            "                        play_next_items += resolved_items\n",
+            "                        media_items += resolved_items\n"
+            "                        if plays_next_track:\n"
+            "                            play_next_items += resolved_items\n",
+            "                        media_items += resolved_items\n"
+            f"                        if steer_provider:  {MARKER}\n"
+            "                            steer_value = (steer_provider, strict_provider is not None)\n"
+            "                            steered.update((id(x), steer_value) for x in resolved_items)\n"
+            "                        if plays_next_track:\n"
+            "                            play_next_items += resolved_items\n",
         ),
         (
             "        queue_items: list[QueueItem] = [\n"

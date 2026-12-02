@@ -37,6 +37,7 @@ from music_assistant.constants import (
     DB_TABLE_ALBUM_ARTISTS,
     DB_TABLE_ARTISTS,
     DB_TABLE_AUDIOBOOK_ARTISTS,
+    DB_TABLE_PROVIDER_MAPPINGS,
     DB_TABLE_TRACK_ARTISTS,
     VARIOUS_ARTISTS_MBID,
     VARIOUS_ARTISTS_NAME,
@@ -45,6 +46,7 @@ from music_assistant.controllers.music.helpers import (
     metadata_for_update,
     provider_mappings_for_update,
 )
+from music_assistant.helpers.collections import has_available_item
 from music_assistant.helpers.compare import (
     compare_album,
     compare_album_name,
@@ -54,7 +56,7 @@ from music_assistant.helpers.compare import (
 )
 from music_assistant.helpers.database import UNSET
 from music_assistant.helpers.json import serialize_to_json
-from music_assistant.models.music_provider import MusicProvider
+from music_assistant.models.music_provider import PROVIDER_FETCH_ERRORS, MusicProvider
 
 from .base import MediaControllerBase
 
@@ -131,7 +133,7 @@ class ArtistsController(MediaControllerBase[Artist]):
         has a provider filter set.
 
         :param favorite_only: Only count artists marked as favorite.
-        :param album_artists_only: Only count artists that have albums.
+        :param album_artists_only: Only count artists credited on an album in the library.
         :param artist_type: Only count artists of this type.
         """
         sql_query = f"SELECT item_id FROM {self.db_table}"
@@ -142,10 +144,7 @@ class ArtistsController(MediaControllerBase[Artist]):
         if favorite_only:
             query_parts.append("favorite = 1")
         if album_artists_only:
-            query_parts.append(
-                f"item_id in (select {DB_TABLE_ALBUM_ARTISTS}.artist_id "
-                f"FROM {DB_TABLE_ALBUM_ARTISTS})"
-            )
+            query_parts.append(self._album_artist_clause(query_params))
         if provider_filter := self._ensure_provider_filter(None):
             query_parts.append(
                 self._provider_filter_clause(query_params, provider_filter, in_library_only=True)
@@ -180,7 +179,7 @@ class ArtistsController(MediaControllerBase[Artist]):
         :param offset: Number of items to skip.
         :param order_by: Order by field (e.g. 'sort_name', 'timestamp_added').
         :param provider: Filter by provider instance ID (single string or list).
-        :param album_artists_only: Only return artists that have albums.
+        :param album_artists_only: Only return artists credited on an album in the library.
         :param genre: Filter by genre id(s).
         :param artist_type: The artist's type
         :param summary: When True (default), return slim summary items containing only the
@@ -197,10 +196,7 @@ class ArtistsController(MediaControllerBase[Artist]):
         if artist_type:
             extra_query_parts = [f"artist_type = '{artist_type}'"]
         if album_artists_only and artist_type in (None, ArtistType.SINGER):
-            extra_query_parts.append(
-                f"artists.item_id in (select {DB_TABLE_ALBUM_ARTISTS}.artist_id "
-                f"from {DB_TABLE_ALBUM_ARTISTS})"
-            )
+            extra_query_parts.append(self._album_artist_clause(extra_query_params))
         return await self.get_library_items_by_query(
             favorite=favorite,
             search=search,
@@ -423,12 +419,25 @@ class ArtistsController(MediaControllerBase[Artist]):
             if artist_type == ArtistType.AUTHOR
             else self.get_provider_narrator_audiobooks
         )
+        provider_error: Exception | None = None
         for provider_mapping in library_artist.provider_mappings:
             if provider_mapping.provider_instance not in unique_providers:
                 continue
-            provider_audiobooks = await audiobook_method(
-                provider_mapping.item_id, provider_mapping.provider_instance
-            )
+            try:
+                provider_audiobooks = await audiobook_method(
+                    provider_mapping.item_id, provider_mapping.provider_instance
+                )
+            except PROVIDER_FETCH_ERRORS as err:
+                # one failing provider must not take the whole listing down: the audiobooks
+                # from the library and the other providers are still playable
+                provider_error = err
+                self.logger.warning(
+                    "Unable to fetch audiobooks for %s from provider %s: %s",
+                    library_artist.name,
+                    provider_mapping.provider_instance,
+                    err,
+                )
+                continue
             for provider_audiobook in provider_audiobooks:
                 unique_id = f"{provider_audiobook.name}.{provider_audiobook.version}"
                 if unique_id in unique_ids:
@@ -441,6 +450,9 @@ class ArtistsController(MediaControllerBase[Artist]):
                     result.append(db_item)
                 elif not in_library_only:
                     result.append(provider_audiobook)
+        if provider_error is not None and not has_available_item(result):
+            # nothing could be played at all, so surface the reason instead of an empty list
+            raise provider_error
         return result
 
     async def get_library_author_narrator_audiobooks(
@@ -555,24 +567,13 @@ class ArtistsController(MediaControllerBase[Artist]):
         ref_item = await self.get_library_item(item_id)
         allowed = self._ensure_provider_filter(provider_filter)
         # fetch each provider's ranked top tracks in parallel
-        fetches = []
         # streaming providers attached to the artist (results resolved to library items)
-        for provider_mapping in ref_item.provider_mappings:
-            if allowed is not None and provider_mapping.provider_instance not in allowed:
-                continue
-            music_prov = self.mass.get_provider(
-                provider_mapping.provider_instance, provider_type=MusicProvider
+        fetches = [
+            self.get_provider_artist_toptracks(mapping.item_id, mapping.provider_instance)
+            for mapping in self._provider_mappings_for_feature(
+                ref_item, ProviderFeature.ARTIST_TOPTRACKS, allowed
             )
-            if (
-                music_prov is None
-                or ProviderFeature.ARTIST_TOPTRACKS not in music_prov.supported_features
-            ):
-                continue
-            fetches.append(
-                self.get_provider_artist_toptracks(
-                    provider_mapping.item_id, provider_mapping.provider_instance
-                )
-            )
+        ]
         # metadata/plugin providers implementing the feature
         for prov in self.mass.get_providers_supporting_feature(
             ProviderFeature.ARTIST_TOPTRACKS,
@@ -656,24 +657,13 @@ class ArtistsController(MediaControllerBase[Artist]):
         ref_item = await self.get_library_item(item_id)
         allowed = self._ensure_provider_filter(provider_filter)
         # fetch each provider's ranked top albums in parallel
-        fetches = []
         # streaming providers attached to the artist (results resolved to library items)
-        for provider_mapping in ref_item.provider_mappings:
-            if allowed is not None and provider_mapping.provider_instance not in allowed:
-                continue
-            music_prov = self.mass.get_provider(
-                provider_mapping.provider_instance, provider_type=MusicProvider
+        fetches = [
+            self.get_provider_artist_topalbums(mapping.item_id, mapping.provider_instance)
+            for mapping in self._provider_mappings_for_feature(
+                ref_item, ProviderFeature.ARTIST_TOPALBUMS, allowed
             )
-            if (
-                music_prov is None
-                or ProviderFeature.ARTIST_TOPALBUMS not in music_prov.supported_features
-            ):
-                continue
-            fetches.append(
-                self.get_provider_artist_topalbums(
-                    provider_mapping.item_id, provider_mapping.provider_instance
-                )
-            )
+        ]
         # metadata/plugin providers implementing the feature
         for prov in self.mass.get_providers_supporting_feature(
             ProviderFeature.ARTIST_TOPALBUMS,
@@ -711,25 +701,21 @@ class ArtistsController(MediaControllerBase[Artist]):
         item_id: str,
         provider_instance_id_or_domain: str,
     ) -> list[Track]:
-        """Return all tracks for an artist on given provider."""
+        """
+        Return all tracks for an artist on given provider.
+
+        Empty when the provider has no artist tracks listing of its own.
+        """
         provider = self.mass.get_provider(
             provider_instance_id_or_domain, provider_type=MusicProvider
         )
         if provider is None or not provider.available:
             return []  # guard against unavailable provider
-        if provider.supports_feature(ProviderFeature.ARTIST_TRACKS):
-            return await provider.get_artist_tracks(item_id)
-        # fallback: enumerate (and dedupe) the tracks of all the artist's albums on the provider
-        result: list[Track] = []
-        unique_ids: set[str] = set()
-        for album in await self.get_provider_artist_albums(item_id, provider_instance_id_or_domain):
-            for track in await self.mass.music.albums.tracks(album.item_id, album.provider):
-                unique_id = f"{track.name}.{track.version}"
-                if unique_id in unique_ids:
-                    continue
-                unique_ids.add(unique_id)
-                result.append(track)
-        return result
+        # no fallback to the tracks of the artist's albums: that costs a request per release,
+        # which our usage policy rules out
+        if not provider.supports_feature(ProviderFeature.ARTIST_TRACKS):
+            return []
+        return await provider.get_artist_tracks(item_id)
 
     async def get_library_artist_tracks(
         self,
@@ -845,24 +831,15 @@ class ArtistsController(MediaControllerBase[Artist]):
         ref_item = await self.get_library_item(item_id)
         allowed = self._ensure_provider_filter(provider_filter)
         # fetch each provider's similar artists in parallel
-        fetches = []
         # streaming providers attached to the artist (results resolved to library items)
-        for provider_mapping in ref_item.provider_mappings:
-            if allowed is not None and provider_mapping.provider_instance not in allowed:
-                continue
-            music_prov = self.mass.get_provider(
-                provider_mapping.provider_instance, provider_type=MusicProvider
+        fetches = [
+            self.get_provider_artist_similar_artists(
+                mapping.item_id, mapping.provider_instance, limit=limit
             )
-            if (
-                music_prov is None
-                or ProviderFeature.SIMILAR_ARTISTS not in music_prov.supported_features
-            ):
-                continue
-            fetches.append(
-                self.get_provider_artist_similar_artists(
-                    provider_mapping.item_id, provider_mapping.provider_instance, limit=limit
-                )
+            for mapping in self._provider_mappings_for_feature(
+                ref_item, ProviderFeature.SIMILAR_ARTISTS, allowed
             )
+        ]
         # metadata/plugin providers implementing the feature
         for prov in self.mass.get_providers_supporting_feature(
             ProviderFeature.SIMILAR_ARTISTS,
@@ -939,8 +916,15 @@ class ArtistsController(MediaControllerBase[Artist]):
         if len(ref_tracks) < 10:
             # fetch reference tracks from provider(s) attached to the artist
             for provider_mapping in db_artist.provider_mappings:
+                mapped_provider = self.mass.get_provider(
+                    provider_mapping.provider_instance, provider_type=MusicProvider
+                )
+                if not mapped_provider or not mapped_provider.supports_feature(
+                    ProviderFeature.ARTIST_TOPTRACKS
+                ):
+                    continue
                 with contextlib.suppress(ProviderUnavailableError, MediaNotFoundError):
-                    ref_tracks += await self.mass.music.artists.tracks(
+                    ref_tracks += await self.mass.music.artists.top_tracks(
                         provider_mapping.item_id, provider_mapping.provider_instance
                     )
         for ref_track in ref_tracks:
@@ -1043,6 +1027,36 @@ class ArtistsController(MediaControllerBase[Artist]):
                 f"provider_filter '{provider_filter}' does not match the requested "
                 f"provider '{provider_instance_id_or_domain}'"
             )
+
+    def _provider_mappings_for_feature(
+        self, ref_item: Artist, feature: ProviderFeature, allowed: list[str] | None
+    ) -> list[ProviderMapping]:
+        """
+        Return the artist's provider mappings that can be queried for the given feature.
+
+        A streaming provider is returned once, through one of its instances.
+        """
+        mappings: list[ProviderMapping] = []
+        queried_streaming_domains: set[str] = set()
+        # sorted so the same (preferably available) instance is picked each time
+        for provider_mapping in sorted(
+            ref_item.provider_mappings,
+            key=lambda mapping: (not mapping.available, mapping.provider_instance),
+        ):
+            if allowed is not None and provider_mapping.provider_instance not in allowed:
+                continue
+            music_prov = self.mass.get_provider(
+                provider_mapping.provider_instance, provider_type=MusicProvider
+            )
+            if music_prov is None or feature not in music_prov.supported_features:
+                continue
+            # instances of the same streaming provider return the same catalog result
+            if music_prov.is_streaming_provider:
+                if music_prov.domain in queried_streaming_domains:
+                    continue
+                queried_streaming_domains.add(music_prov.domain)
+            mappings.append(provider_mapping)
+        return mappings
 
     async def _confirm_artist_match(
         self, db_artist: Artist, candidate: Artist | ItemMapping, strict: bool
@@ -1219,3 +1233,23 @@ class ArtistsController(MediaControllerBase[Artist]):
         item = cast("ArtistSummary", super()._parse_summary_row(db_row))
         item.artist_type = ArtistType(db_row["artist_type"])
         return item
+
+    def _album_artist_clause(self, query_params: dict[str, Any]) -> str:
+        """Return the condition that keeps artists credited on an album in the user's library."""
+        # an album only stored because one of its tracks is in the library does not count,
+        # nor does an album on a music source the current user may not see
+        mapping_conditions = [
+            f"{DB_TABLE_PROVIDER_MAPPINGS}.item_id = {DB_TABLE_ALBUM_ARTISTS}.album_id",
+            f"{DB_TABLE_PROVIDER_MAPPINGS}.media_type = '{MediaType.ALBUM.value}'",
+            f"{DB_TABLE_PROVIDER_MAPPINGS}.in_library = 1",
+        ]
+        if provider_instances := self._ensure_provider_filter(None):
+            mapping_conditions.append(
+                f"{DB_TABLE_PROVIDER_MAPPINGS}.provider_instance IN :album_artist_providers"
+            )
+            query_params["album_artist_providers"] = provider_instances
+        return (
+            f"EXISTS(SELECT 1 FROM {DB_TABLE_ALBUM_ARTISTS} "
+            f"JOIN {DB_TABLE_PROVIDER_MAPPINGS} ON {' AND '.join(mapping_conditions)} "
+            f"WHERE {DB_TABLE_ALBUM_ARTISTS}.artist_id = {DB_TABLE_ARTISTS}.item_id)"
+        )
