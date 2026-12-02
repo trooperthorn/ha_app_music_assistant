@@ -1,5 +1,48 @@
 # Decisions
 
+## Server 2.10.14 compat: aiosendspin 11, anchor moves, one patch retired (2026-12-01)
+
+Every scheduled `Sync upstream` run since the 2.10.5 release failed at
+`test_the_fixture_matches_the_pinned_server_release`, so the app stayed on
+server 2.10.4 and fork frontend `v2026.09.23.2` while newer wheels piled up.
+Moving to 2.10.14 (the latest stable; 2.11 is still beta and not adopted) also
+moves aiosendspin from 9.1.1 to 11.0.0 (`requirements_all.txt`), so every
+`*_2_10_4.py` and `*_9_1_1.py` fixture was refreshed verbatim from the 2.10.14
+tag and the aiosendspin 11.0.0 wheel and renamed. Library DB schema (58) and
+API schema (65) are unchanged.
+
+Anchor changes, each re-checked for what the patch claims to do:
+
+- `sendspin_opus_bitrate`: aiosendspin now encodes Opus from a local 16-bit
+  `bit_depth`, and the Sendspin format entry gained a sample-rate entry after
+  it; the bitrate entry now follows that sample-rate entry.
+- `sendspin_availability`: availability moved into `set_availability`, which
+  emits a client-level `ClientAvailabilityChangedEvent` that the MA player does
+  not handle. The patch signals the server-level client update there instead.
+- `sendspin_cast_delay`: the delay gate is now `_OUTPUT_DELAY_COMMANDS`.
+- `sendspin_cast_status`: the controller gained `on_cast_synced`, the launch
+  path clears `_cast_app_connected`; the new "receiver refused the launch"
+  path now also publishes `launch_failed`.
+- `sendspin_timing_status`: `StaticDelayChangedEvent` is now
+  `OutputDelayChangedEvent(output_delay_ms=...)`.
+- `sendspin_controller_switch`: only the comment after the command list moved.
+  aiosendspin's controller group role advertises `switch` itself, so this
+  patch is a candidate for retirement.
+- `play_source_steer`: the resolve loop is wrapped in
+  `async with play_request_deadline(...)`; the four loop anchors moved one
+  indent level, logic unchanged. The six `streams/audio.py` anchors held.
+
+`sendspin_output_delay_compat` was retired, not ported: aiosendspin 11.0.0 and
+server 2.10.14 ship everything it backported (see
+[Sendspin output delay wire compatibility](sendspin-wire-compatibility.md)).
+Its test now asserts the same behavior against the unpatched modules.
+
+`SUPPORTED_SERVER` (Library Enrichment) and `PINNED_SERVER_VERSION`
+(`scripts/recovery_set.py`) moved to 2.10.14 after a review of every server
+symbol, Spotify private hook, table and settings key they use: all present and
+unchanged in meaning. Recovery sets created under 2.10.4 no longer verify with
+the current script; use the script from an earlier commit for those.
+
 ## Server 2.10.4 compat: fixtures carried a latent bare-except bug (2026-09-19)
 
 `Sync upstream pins (#45)` moved `SERVER_VERSION` from 2.10.3 to 2.10.4

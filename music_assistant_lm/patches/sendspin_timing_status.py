@@ -15,11 +15,11 @@ MODULE = "music_assistant.providers.sendspin.player"
 
 EDITS: list[tuple[str, str]] = [
     (
-        "from aiosendspin.server.roles.player.events import StaticDelayChangedEvent\n",
+        "from aiosendspin.server.roles.player.events import OutputDelayChangedEvent\n",
         "from aiosendspin.server.roles.player.events import (\n"
         "    MinBufferChangedEvent,\n"
+        "    OutputDelayChangedEvent,\n"
         "    RequiredLeadTimeChangedEvent,\n"
-        "    StaticDelayChangedEvent,\n"
         ")\n",
     ),
     (
@@ -33,13 +33,13 @@ EDITS: list[tuple[str, str]] = [
         "        client_info = hello_payload or sendspin_client.info\n",
     ),
     (
-        "            case StaticDelayChangedEvent(static_delay_ms=delay_ms):\n"
-        '                self.logger.debug("Static delay changed to %d ms", delay_ms)\n',
-        "            case StaticDelayChangedEvent(static_delay_ms=delay_ms):\n"
+        "            case OutputDelayChangedEvent(output_delay_ms=delay_ms):\n"
+        '                self.logger.debug("Output delay changed to %d ms", delay_ms)\n',
+        "            case OutputDelayChangedEvent(output_delay_ms=delay_ms):\n"
         '                self.extra_attributes["sendspin_output_delay_ms"] = delay_ms\n'
         '                self.extra_attributes["sendspin_timing_reported_at"] = time.time()\n'
         "                self.update_state()\n"
-        '                self.logger.debug("Static delay changed to %d ms", delay_ms)\n',
+        '                self.logger.debug("Output delay changed to %d ms", delay_ms)\n',
     ),
     (
         "            case _:\n                super().event_cb(client, event)\n\n    def group_event_cb(",

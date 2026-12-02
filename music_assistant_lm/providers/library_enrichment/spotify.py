@@ -1,8 +1,9 @@
-"""Bounded raw playlist reads through Spotify's pinned 2.10.4 provider.
+"""Bounded raw playlist reads through Spotify's pinned 2.10.14 provider.
 
 No MA item hydration, independent HTTP session, or remote writes. Credentials stay
 inside the existing provider, whose normal refresh may persist rotated tokens.
-Private hooks are intentionally limited to those verified in server e30a4974.
+Private hooks are intentionally limited to those verified in server e30a4974 and
+re-checked unchanged at the 2.10.14 tag.
 """
 
 from __future__ import annotations

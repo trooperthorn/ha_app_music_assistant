@@ -85,14 +85,14 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             "                OpusEncoder,\n"
             "                channel_id=channel_id_int,\n"
             "                sample_rate=audio_format.sample_rate,\n"
-            "                bit_depth=audio_format.bit_depth,\n"
+            "                bit_depth=bit_depth,\n"
             "                channels=audio_format.channels,\n"
             "                frame_duration_us=frame_duration_us,\n"
             "            )\n",
             "                OpusEncoder,\n"
             "                channel_id=channel_id_int,\n"
             "                sample_rate=audio_format.sample_rate,\n"
-            "                bit_depth=audio_format.bit_depth,\n"
+            "                bit_depth=bit_depth,\n"
             "                channels=audio_format.channels,\n"
             "                frame_duration_us=frame_duration_us,\n"
             f"                options=self._opus_options(),  {MARKER}\n"
@@ -101,7 +101,7 @@ EDITS: dict[str, list[tuple[str, str]]] = {
         (
             "        self._audio_requirements = AudioRequirements(\n"
             "            sample_rate=audio_format.sample_rate,\n"
-            "            bit_depth=audio_format.bit_depth,\n"
+            "            bit_depth=bit_depth,\n"
             "            channels=audio_format.channels,\n"
             "            transformer=transformer,\n"
             "            channel_id=channel_id,\n"
@@ -109,7 +109,7 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             "        )\n",
             "        self._audio_requirements = AudioRequirements(\n"
             "            sample_rate=audio_format.sample_rate,\n"
-            "            bit_depth=audio_format.bit_depth,\n"
+            "            bit_depth=bit_depth,\n"
             "            channels=audio_format.channels,\n"
             "            transformer=transformer,\n"
             "            channel_id=channel_id,\n"
@@ -129,17 +129,11 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             "SENDSPIN_OPUS_BITRATES = (0, 48000, 64000, 96000, 128000, 160000, 192000, 256000)\n",
         ),
         (
-            "                        advanced=True,\n"
-            "                    )\n"
-            "                )\n"
-            "\n"
-            "        if (\n"
-            "            player_role is not None\n"
-            "            and PlayerCommand.SET_STATIC_DELAY in player_role.state_supported_commands\n"
-            "        ):\n",
-            "                        advanced=True,\n"
-            "                    )\n"
-            "                )\n"
+            "                sample_rate_entry.depends_on_value = SENDSPIN_FORMAT_AUTOMATIC\n"
+            "                entries.append(sample_rate_entry)\n"
+            "\n",
+            "                sample_rate_entry.depends_on_value = SENDSPIN_FORMAT_AUTOMATIC\n"
+            "                entries.append(sample_rate_entry)\n"
             f"                entries.append(  {MARKER}\n"
             "                    ConfigEntry(\n"
             "                        key=CONF_SENDSPIN_OPUS_BITRATE,\n"
@@ -158,11 +152,7 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             "                        advanced=True,\n"
             "                    )\n"
             "                )\n"
-            "\n"
-            "        if (\n"
-            "            player_role is not None\n"
-            "            and PlayerCommand.SET_STATIC_DELAY in player_role.state_supported_commands\n"
-            "        ):\n",
+            "\n",
         ),
         (
             "    async def on_config_updated(self) -> None:\n"

@@ -16,8 +16,8 @@ MODULE = "music_assistant.providers.chromecast.sendspin_bridge"
 
 EDITS: list[tuple[str, str]] = [
     (
-        "        on_cast_connected: Callable[[], None] | None = None,\n    ) -> None:\n",
-        "        on_cast_connected: Callable[[], None] | None = None,\n"
+        "        on_cast_synced: Callable[[], None] | None = None,\n    ) -> None:\n",
+        "        on_cast_synced: Callable[[], None] | None = None,\n"
         "        on_cast_status: Callable[[str], None] | None = None,\n"
         "    ) -> None:\n",
     ),
@@ -34,8 +34,8 @@ EDITS: list[tuple[str, str]] = [
         '        if state == "error":\n',
     ),
     (
-        "            on_cast_connected=self._on_cast_connected,\n        )\n",
-        "            on_cast_connected=self._on_cast_connected,\n            on_cast_status=self._on_cast_receiver_status,\n        )\n",
+        "            on_cast_synced=self._on_cast_synced,\n        )\n",
+        "            on_cast_synced=self._on_cast_synced,\n            on_cast_status=self._on_cast_receiver_status,\n        )\n",
     ),
     (
         "        # Recorded on the Cast player, not on the bridge: the re-evaluation below takes\n",
@@ -97,8 +97,17 @@ EDITS: list[tuple[str, str]] = [
         "            return\n",
     ),
     (
-        "        self.cast_player.cancel_pending_app_quit()\n        try:\n",
-        '        self._publish_cast_receiver_status("connecting")\n        self.cast_player.cancel_pending_app_quit()\n        try:\n',
+        "        self.cast_player.cancel_pending_app_quit()\n        self._cast_app_connected = False\n",
+        '        self._publish_cast_receiver_status("connecting")\n'
+        "        self.cast_player.cancel_pending_app_quit()\n"
+        "        self._cast_app_connected = False\n",
+    ),
+    (
+        "                # Bubbles up to the frontend toast via play_media / set_members awaiting\n"
+        "                # this future.\n",
+        '                self._publish_cast_receiver_status("error", "launch_failed")\n'
+        "                # Bubbles up to the frontend toast via play_media / set_members awaiting\n"
+        "                # this future.\n",
     ),
     (
         '        except TimeoutError:\n            self.logger.warning(\n                "Timed out launching Sendspin Cast App on %s",\n',

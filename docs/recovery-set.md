@@ -19,9 +19,9 @@ app, server, and frontend versions shown by the installation before stopping.
 Record the versions actually installed on the source system, then run:
 
 ```powershell
-python scripts/recovery_set.py create 'C:\staged-ha-backup\data' 'C:\private-recovery\ma-set' --app-version 2026.09.22.2 --server-version 2.10.4 --frontend-version 2026.9.22.1
-python scripts/recovery_set.py verify 'C:\private-recovery\ma-set' --app-version 2026.09.22.2 --server-version 2.10.4 --frontend-version 2026.9.22.1
-python scripts/recovery_set.py stage 'C:\private-recovery\ma-set' 'C:\restore-staging\data' --app-version 2026.09.22.2 --server-version 2.10.4 --frontend-version 2026.9.22.1
+python scripts/recovery_set.py create 'C:\staged-ha-backup\data' 'C:\private-recovery\ma-set' --app-version 2026.09.22.2 --server-version 2.10.14 --frontend-version 2026.9.22.1
+python scripts/recovery_set.py verify 'C:\private-recovery\ma-set' --app-version 2026.09.22.2 --server-version 2.10.14 --frontend-version 2026.9.22.1
+python scripts/recovery_set.py stage 'C:\private-recovery\ma-set' 'C:\restore-staging\data' --app-version 2026.09.22.2 --server-version 2.10.14 --frontend-version 2026.9.22.1
 ```
 
 After reviewing the staged copy on test hardware, stop the **target** app and
@@ -30,7 +30,7 @@ renames the existing target data directory to a new rollback path, then moves
 the staged directory into place on the same filesystem:
 
 ```powershell
-python scripts/recovery_set.py cutover 'C:\private-recovery\ma-set' 'C:\test-install\data' --staged-data 'C:\restore-staging\data' --rollback-data 'C:\test-install\previous-data' --confirm-stopped --app-version 2026.09.22.2 --server-version 2.10.4 --frontend-version 2026.9.22.1
+python scripts/recovery_set.py cutover 'C:\private-recovery\ma-set' 'C:\test-install\data' --staged-data 'C:\restore-staging\data' --rollback-data 'C:\test-install\previous-data' --confirm-stopped --app-version 2026.09.22.2 --server-version 2.10.14 --frontend-version 2026.9.22.1
 ```
 
 `--confirm-stopped` records the operator's assertion; the script cannot check
@@ -49,12 +49,12 @@ an older or unsupported archive schema, corruption, missing files, symlinks
 or Windows junctions,
 and an incomplete marker. `create`, `verify`, and `stage` never replace the
 target directory; only the explicitly requested `cutover` command does so.
-The verifier is pinned to server 2.10.4 and library schema 58. It checks the
+The verifier is pinned to server 2.10.14 and library schema 58. It checks the
 expected library and authentication tables and rejects a library with no schema
 version, including an empty replacement database left by a failed migration.
 Support for another server/schema pair requires an explicit compatibility update.
 
-Music Assistant 2.10.4 stores its server ID and Fernet encryption key in
+Music Assistant 2.10.14 stores its server ID and Fernet encryption key in
 `settings.json`. This verifier requires both the ID and a structurally valid
 key, and keeps `settings.json` and `auth.db` together with the library. Restore
 those files as a unit; removing or regenerating the key can make saved provider

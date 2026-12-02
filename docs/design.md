@@ -93,7 +93,7 @@ Anchor patches:
   applies the setting next to the preferred format. The fork frontend's
   web player uses it as the lower rungs of its adaptive mode and from the
   phone layout's menu. Its fixtures are pinned to the aiosendspin release
-  the server pins (9.1.1 for 2.10.3).
+  the server pins (11.0.0 for 2.10.14).
 - `sendspin_cast_delay.py`: exposes the Cast receiver's 0–5000 ms
   `sendspin_static_delay` setting on its derived Sendspin player before the
   receiver connects. The pinned Cast bridge already sends the saved value as

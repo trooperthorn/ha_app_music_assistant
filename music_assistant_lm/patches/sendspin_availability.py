@@ -1,8 +1,13 @@
 """Reflect occupied Sendspin clients in Music Assistant player availability.
 
-aiosendspin handles the protocol transition to a solo stopped group, but it
-does not publish a client update when ``available`` changes. The MA provider
-therefore keeps the player selectable. Both edits are pinned and fail closed.
+aiosendspin handles the protocol transition to a solo stopped group and emits
+a client-level ``ClientAvailabilityChangedEvent``, but it does not publish the
+server-level client update the MA provider listens for, and the MA player
+ignores the client event. The MA provider therefore keeps the player
+selectable. The client edit signals that update from ``set_availability``
+(every ``client/state`` availability change passes through it), and the
+player edit makes the refresh read ``available`` instead of assuming it.
+Both edits are pinned and fail closed.
 """
 
 from __future__ import annotations
@@ -15,18 +20,13 @@ CLIENT_MODULE = "aiosendspin.server.client"
 PLAYER_MODULE = "music_assistant.providers.sendspin.player"
 
 CLIENT_ANCHOR = (
-    "        if not available:\n"
-    "            await self._handle_external_source_transition()\n"
-    "\n"
-    "    async def _handle_external_source_transition(self) -> None:\n"
+    "        if available != old_available:\n"
+    "            self._signal_event(ClientAvailabilityChangedEvent(available))\n"
 )
 CLIENT_REPLACEMENT = (
-    "        if not available:\n"
-    "            await self._handle_external_source_transition()\n"
-    "        if old_available != available:\n"
+    "        if available != old_available:\n"
+    "            self._signal_event(ClientAvailabilityChangedEvent(available))\n"
     f"            self._server._signal_client_updated(self._client_id)  {MARKER}\n"
-    "\n"
-    "    async def _handle_external_source_transition(self) -> None:\n"
 )
 PLAYER_ANCHOR = "        self._attr_available = True\n"
 PLAYER_REPLACEMENT = f"        self._attr_available = sendspin_client.available  {MARKER}\n"
