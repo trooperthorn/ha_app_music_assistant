@@ -65,8 +65,15 @@ not move the number; it removes `SYS_MODULE` and the host module mapping.
   surfaces as a digest change in the sync PR instead of a silent swap.
 - The fork wheel is downloaded from a GitHub release of
   `trooperthorn/HA_int_MA-UI` and checked against the SHA-256 pinned in the
-  Dockerfile before `uv pip install`. The pin is written by the sync script
-  from the release's `SHA256SUMS`.
+  Dockerfile before `uv pip install`. The sync script writes that pin from
+  the sha256 of the bytes it downloaded, only after
+  `gh attestation verify` confirms the wheel was built by the fork's
+  `publish-fork.yml` on `refs/heads/main` on a GitHub-hosted runner. A
+  release's `SHA256SUMS` is uploaded with the same token as the wheel, so it
+  is only cross-checked, never trusted on its own. A wheel that fails
+  verification is not pinned: the sync warns and keeps the current wheel,
+  while the server and app pins still move. Fork releases are immutable, so
+  a published wheel cannot be swapped afterwards.
 - Every workflow runs with `contents: read` unless a job needs more, and
   every action is pinned to a commit SHA.
 
