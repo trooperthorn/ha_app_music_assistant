@@ -33,7 +33,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import urllib.request
 from datetime import date
 from pathlib import Path
@@ -49,6 +52,10 @@ SERVER_REPO = "music-assistant/server"
 SERVER_IMAGE = "music-assistant/server"
 UV_IMAGE = "astral-sh/uv"
 FRONTEND_REPO = "trooperthorn/HA_int_MA-UI"
+# The only workflow, and the only ref, allowed to have built the wheel. Its
+# publish job attests every wheel with actions/attest-build-provenance.
+FRONTEND_SIGNER = f"{FRONTEND_REPO}/.github/workflows/publish-fork.yml"
+FRONTEND_SOURCE_REF = "refs/heads/main"
 ADDON_REPO = "music-assistant/home-assistant-addon"
 ADDON_DIR = "music_assistant"
 APP_DIR = "music_assistant_lm"
@@ -207,24 +214,80 @@ def latest_release(repo: str, tag_ok) -> dict:
     raise RuntimeError(f"no stable release found on {repo}")
 
 
+class AttestationError(RuntimeError):
+    """The wheel has no valid build attestation from the fork's publish job."""
+
+
+def verify_attestation(name: str, data: bytes) -> None:
+    """
+    Check the wheel was built by the fork's publish workflow on main.
+
+    SHA256SUMS sits on the same release, uploaded with the same token, so it
+    proves nothing about where the wheel came from. The Sigstore attestation
+    does: it is signed with the workflow's own OIDC identity, which nobody
+    holding only a repository token can forge.
+
+    :param name: The wheel's file name, kept so gh reports something readable.
+    :param data: The wheel's bytes.
+    :raises AttestationError: When gh is missing or verification fails.
+    """
+    gh = shutil.which("gh")
+    if not gh:
+        raise AttestationError("the gh CLI is not installed, so the wheel cannot be verified")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / name
+        path.write_bytes(data)
+        result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [
+                gh,
+                "attestation",
+                "verify",
+                str(path),
+                "--repo",
+                FRONTEND_REPO,
+                "--signer-workflow",
+                FRONTEND_SIGNER,
+                "--source-ref",
+                FRONTEND_SOURCE_REF,
+                "--deny-self-hosted-runners",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        raise AttestationError(f"{name}: {detail[-1] if detail else 'gh attestation verify failed'}")
+
+
 def frontend_pin(release: dict) -> dict[str, str]:
+    """
+    Pin the release's wheel by the sha256 of bytes whose provenance checked out.
+
+    :raises AttestationError: When the wheel's build attestation does not verify.
+    :raises RuntimeError: When the release does not carry exactly one wheel, or
+        its SHA256SUMS disagrees with the wheel it lists.
+    """
     wheels = [asset for asset in release["assets"] if WHEEL.match(asset["name"])]
     if len(wheels) != 1:
         raise RuntimeError(f"{FRONTEND_REPO} {release['tag_name']} carries {len(wheels)} wheels")
     wheel = wheels[0]
+    data = fetch(wheel["browser_download_url"], binary=True)
+    assert isinstance(data, bytes)
+    digest = hashlib.sha256(data).hexdigest()
     sums = next(
         (asset for asset in release["assets"] if asset["name"] == "SHA256SUMS"),
         None,
     )
-    digest = ""
     if sums:
         for line in str(fetch(sums["browser_download_url"])).splitlines():
             parts = line.split()
-            if len(parts) == 2 and parts[1].lstrip("*") == wheel["name"]:
-                digest = parts[0]
-    if not digest:
-        data = fetch(wheel["browser_download_url"], binary=True)
-        digest = hashlib.sha256(data).hexdigest()
+            if len(parts) == 2 and parts[1].lstrip("*") == wheel["name"] and parts[0] != digest:
+                raise RuntimeError(
+                    f"{release['tag_name']}: SHA256SUMS lists {parts[0]} for {wheel['name']}, the download is {digest}"
+                )
+    verify_attestation(wheel["name"], data)
     return {
         "FRONTEND_RELEASE": release["tag_name"],
         "FRONTEND_WHEEL": wheel["name"],
@@ -369,8 +432,18 @@ def main() -> int:
     except RuntimeError as err:
         print(f"note: {err}; the fork frontend pin is left as is", file=sys.stderr)
         frontend = None
+    pin: dict[str, str] | None = None
     if frontend:
-        pin = frontend_pin(frontend)
+        try:
+            pin = frontend_pin(frontend)
+        except AttestationError as err:
+            # Fail closed for the frontend only: the server and app pins still
+            # move, and the wheel already pinned stays in the image.
+            message = (
+                f"{FRONTEND_REPO} {frontend['tag_name']} is not pinned: its build attestation did not verify ({err})"
+            )
+            print(f"::warning::{message}", file=sys.stderr)
+    if pin:
         if any(current.get(key) != value for key, value in pin.items()):
             wanted.update(pin)
             previous = current.get("FRONTEND_RELEASE") or "none"
