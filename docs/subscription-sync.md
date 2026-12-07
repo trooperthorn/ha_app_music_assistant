@@ -37,7 +37,7 @@ and Retry-After handling; no independent immediate outer retry is added. Its fin
 `RetriesExhausted` exception does not expose a reliable rate-limit deadline, so the
 extension does not claim precise persisted Retry-After scheduling.
 
-This implementation is pinned to Music Assistant 2.10.14. Offline tests cover the
+This implementation is pinned to Music Assistant 2.10.15. Offline tests cover the
 unchanged fast path, changed captures, account and actor isolation, failures,
 bounded dispatch, exclusion, cancellation, restart, and absence of automatic apply.
 These tests do not establish successful execution against a live Spotify account.

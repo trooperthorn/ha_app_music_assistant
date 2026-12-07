@@ -16,8 +16,8 @@
 # All four arguments are declared here, before the first FROM, so they are in
 # global scope: BuildKit refuses variable expansion in COPY --from, and the
 # supported way to keep uv's reference maintainable is to name it as a stage.
-ARG SERVER_VERSION="2.10.14"
-ARG SERVER_DIGEST="sha256:7a2c25e78ed47ee2752c6b6e0667e561f9c40195dd1f017d0adf20dedb7ad8e0"
+ARG SERVER_VERSION="2.10.15"
+ARG SERVER_DIGEST="sha256:cb79972cb4b0ee5bc34430fdfc068d0b28cf839922a5999cb8e22166c9a56cb8"
 ARG UV_VERSION="0.12.13"
 ARG UV_DIGEST="sha256:b485bd65cc2cf1c9a93b3554012c9c3778cf7b1b5fd3d3096ce9e1226c97e1e6"
 
@@ -30,9 +30,9 @@ FROM ghcr.io/music-assistant/server:${SERVER_VERSION}@${SERVER_DIGEST}
 
 # release tag on trooperthorn/HA_int_MA-UI, the wheel it carries and its
 # sha256; empty FRONTEND_WHEEL keeps the upstream frontend (bootstrap only)
-ARG FRONTEND_RELEASE="v2026.12.02.1"
-ARG FRONTEND_WHEEL="music_assistant_frontend-2026.12.2.1-py3-none-any.whl"
-ARG FRONTEND_SHA256="2414f4e44a78f8aa424edb0d48f4c2c72e442b94493f0b88cb8dece6e79cb986"
+ARG FRONTEND_RELEASE="v2026.12.06.1"
+ARG FRONTEND_WHEEL="music_assistant_frontend-2026.12.6.1-py3-none-any.whl"
+ARG FRONTEND_SHA256="c06a7ce20266901ac7beb408b3bc39e4929ba159e39f6df5772b48dcb39dd1b8"
 
 # The frontend version this server release pins for itself. The fork wheel is
 # installed over that package with --no-deps, so the server's own expectation

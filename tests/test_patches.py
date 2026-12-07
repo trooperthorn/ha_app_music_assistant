@@ -32,7 +32,7 @@ import sendspin_opus_bitrate as opus  # noqa: E402
 import sendspin_source_status as source_status  # noqa: E402
 import sendspin_timing_status as timing  # noqa: E402
 
-# streams_audio_2_10_14.py and sendspin_player_2_10_14.py are verbatim pinned
+# streams_audio_2_10_15.py and sendspin_player_2_10_15.py are verbatim pinned
 # copies of upstream, which deliberately uses PEP 758
 # parenthesis-free multi-exception syntax (`except A, B:`, server PR #4254).
 # That syntax is only valid on Python 3.14+ (the server's own requires-python
@@ -44,19 +44,19 @@ requires_py314 = pytest.mark.skipif(
 )
 
 # the modules exactly as the pinned server release ships them
-UPSTREAM = ROOT / "tests" / "fixtures" / "hass_player_2_10_14.py"
-QUEUE_LOADER = ROOT / "tests" / "fixtures" / "queue_loader_2_10_14.py"
-STREAMS_AUDIO = ROOT / "tests" / "fixtures" / "streams_audio_2_10_14.py"
-# aiosendspin as server 2.10.14 pins it (aiosendspin[server]==11.0.0)
+UPSTREAM = ROOT / "tests" / "fixtures" / "hass_player_2_10_15.py"
+QUEUE_LOADER = ROOT / "tests" / "fixtures" / "queue_loader_2_10_15.py"
+STREAMS_AUDIO = ROOT / "tests" / "fixtures" / "streams_audio_2_10_15.py"
+# aiosendspin as server 2.10.15 pins it (aiosendspin[server]==11.0.0)
 AIOSENDSPIN_CODECS = ROOT / "tests" / "fixtures" / "aiosendspin_codecs_11_0_0.py"
 AIOSENDSPIN_PLAYER_V1 = ROOT / "tests" / "fixtures" / "aiosendspin_player_v1_11_0_0.py"
 AIOSENDSPIN_TYPES = ROOT / "tests" / "fixtures" / "aiosendspin_types_11_0_0.py"
 AIOSENDSPIN_PLAYER_MODEL = ROOT / "tests" / "fixtures" / "aiosendspin_player_model_11_0_0.py"
 AIOSENDSPIN_CLIENT = ROOT / "tests" / "fixtures" / "aiosendspin_client_11_0_0.py"
-SENDSPIN_PLAYER = ROOT / "tests" / "fixtures" / "sendspin_player_2_10_14.py"
-CHROMECAST_SENDSPIN_BRIDGE = ROOT / "tests" / "fixtures" / "chromecast_sendspin_bridge_2_10_14.py"
-SENDSPIN_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_provider_2_10_14.py"
-SENDSPIN_SOURCE_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_source_provider_2_10_14.py"
+SENDSPIN_PLAYER = ROOT / "tests" / "fixtures" / "sendspin_player_2_10_15.py"
+CHROMECAST_SENDSPIN_BRIDGE = ROOT / "tests" / "fixtures" / "chromecast_sendspin_bridge_2_10_15.py"
+SENDSPIN_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_provider_2_10_15.py"
+SENDSPIN_SOURCE_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_source_provider_2_10_15.py"
 
 
 @requires_py314
@@ -652,7 +652,7 @@ def test_cast_bridge_delay_is_configurable_before_receiver_connects() -> None:
 
 def test_the_fixture_matches_the_pinned_server_release() -> None:
     dockerfile = (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
-    assert 'ARG SERVER_VERSION="2.10.14"' in dockerfile, (
+    assert 'ARG SERVER_VERSION="2.10.15"' in dockerfile, (
         "the server moved; refresh the tests/fixtures/*_<version>.py copies from the new "
         "release and re-check the anchors in music_assistant_lm/patches/*.py"
     )

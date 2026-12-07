@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-06
+
+- Music Assistant server 2.10.14 -> 2.10.15
+- Fork frontend v2026.12.02.1 -> v2026.12.06.1
+
 ## 2026-12-02
 
 - Fork frontend v2026.12.01.1 -> v2026.12.02.1

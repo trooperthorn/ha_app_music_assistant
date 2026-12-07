@@ -1,6 +1,6 @@
 # Sendspin output delay wire compatibility
 
-The image pins Music Assistant server 2.10.14, which pins aiosendspin 11.0.0.
+The image pins Music Assistant server 2.10.15, which pins aiosendspin 11.0.0.
 The current Sendspin player v1 specification calls the player delay field
 `output_delay_ms` and its command `set_output_delay`; aiosendspin 9.1.1 (the
 release server 2.10.4 pinned) used the pre-rename `static_delay_ms` and

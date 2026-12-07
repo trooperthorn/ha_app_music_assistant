@@ -40,7 +40,7 @@ from .itunes_zip import ITunesZipImportError, inspect_itunes_zip
 from .spotify import SpotifyCaptureError, capture_playlist, preview_playlist
 from .store import ArchiveStore
 
-SUPPORTED_SERVER = "2.10.14"
+SUPPORTED_SERVER = "2.10.15"
 MAX_ITUNES_ZIP_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_ITUNES_APPLY_OCCURRENCES = 10000
 
@@ -860,7 +860,7 @@ class LibraryEnrichmentProvider(PluginProvider):
         return subscription["id"], self._store.begin_capture(subscription["id"], preview["snapshot_id"])
 
     async def _run_capture(self, user_id, job_id, instance_id, playlist_id, preview, max_items):
-        # MA 2.10.14's queue records user_id but does not restore its context when
+        # MA 2.10.15's queue records user_id but does not restore its context when
         # a worker slot becomes available. Refresh permissions and bind explicitly.
         try:
             user = await self.mass.webserver.auth.get_user(user_id)

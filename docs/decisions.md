@@ -1,5 +1,24 @@
 # Decisions
 
+## Server 2.10.15: a rename of the 2.10.14 move, no anchor changes (2026-12-06)
+
+2.10.15 shipped before the 2.10.14 move merged, and the sync always takes the
+latest stable server, so the move goes straight to 2.10.15. Its seven
+commits touch Smart Fades, SoundCloud, WiiM, WebDAV, Local files, config
+migrations and provider loading. Every fixture under `tests/fixtures/` is
+byte-identical (same git blob) to its source file at both tags, aiosendspin
+stays at 11.0.0, the library schema stays 58, and the Spotify provider that
+Library Enrichment hooks into is unchanged. The one renamed server API
+(`load_provider(remove_if_unsupported=...)` -> `auto_setup`) is not called
+by this app, and the fork's plugin providers keep the three-argument
+`setup()` that 2.10.15 still calls for them. The fixtures were renamed
+`*_2_10_15.py`, and `SUPPORTED_SERVER` and `PINNED_SERVER_VERSION` moved to
+2.10.15. A new `settings.json` marker for Smart Fades leaves the server ID
+and encryption key, which the recovery verifier checks, where they were.
+
+The same sync pinned fork frontend `v2026.12.06.1`, the first release whose
+build attestation `scripts/sync_upstream.py` can verify.
+
 ## NET_RAW and the other dropped defaults are not requested (2026-12-03)
 
 Supervisor 2026.12 removes `NET_RAW`, `MKNOD`, `AUDIT_WRITE` and `SETFCAP`
