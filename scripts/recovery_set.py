@@ -24,7 +24,7 @@ DATA = "data"
 ARCHIVE = "library_enrichment/enrichment.db"
 FORMAT_VERSION = 1
 MAX_ARCHIVE_SCHEMA = 11
-PINNED_SERVER_VERSION = "2.10.4"
+PINNED_SERVER_VERSION = "2.10.15"
 PINNED_LIBRARY_SCHEMA = 58
 REQUIRED = {"settings.json", "library.db", "auth.db", ARCHIVE}
 
@@ -152,7 +152,7 @@ def _verify_core(root: Path) -> None:
             if name == "library.db":
                 version = db.execute("SELECT value FROM settings WHERE key='version'").fetchone()
                 if version is None or version[0] != str(PINNED_LIBRARY_SCHEMA):
-                    raise ValueError("Music Assistant library schema differs from pinned server 2.10.4")
+                    raise ValueError(f"Music Assistant library schema differs from pinned server {PINNED_SERVER_VERSION}")
 
 
 def _write_exclusive(path: Path, payload: bytes) -> None:
@@ -175,7 +175,7 @@ def create(source: Path, destination: Path, versions: dict[str, str]) -> dict:
     ):
         raise ValueError("Installed app, server, and frontend versions are required")
     if versions["server"] != PINNED_SERVER_VERSION:
-        raise ValueError("Recovery set creation requires the validated server version 2.10.4")
+        raise ValueError(f"Recovery set creation requires the validated server version {PINNED_SERVER_VERSION}")
     before = _files(source)
     identity = _archive_identity(source / ARCHIVE)
     _verify_databases(source, before)

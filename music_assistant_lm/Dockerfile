@@ -16,8 +16,8 @@
 # All four arguments are declared here, before the first FROM, so they are in
 # global scope: BuildKit refuses variable expansion in COPY --from, and the
 # supported way to keep uv's reference maintainable is to name it as a stage.
-ARG SERVER_VERSION="2.10.4"
-ARG SERVER_DIGEST="sha256:37a9a2776e838a754c9f5b38c432567389952304e7cb8f6b44b6cd28043de6de"
+ARG SERVER_VERSION="2.10.15"
+ARG SERVER_DIGEST="sha256:cb79972cb4b0ee5bc34430fdfc068d0b28cf839922a5999cb8e22166c9a56cb8"
 ARG UV_VERSION="0.12.13"
 ARG UV_DIGEST="sha256:b485bd65cc2cf1c9a93b3554012c9c3778cf7b1b5fd3d3096ce9e1226c97e1e6"
 
@@ -30,9 +30,9 @@ FROM ghcr.io/music-assistant/server:${SERVER_VERSION}@${SERVER_DIGEST}
 
 # release tag on trooperthorn/HA_int_MA-UI, the wheel it carries and its
 # sha256; empty FRONTEND_WHEEL keeps the upstream frontend (bootstrap only)
-ARG FRONTEND_RELEASE="v2026.09.23.2"
-ARG FRONTEND_WHEEL="music_assistant_frontend-2026.9.23.2-py3-none-any.whl"
-ARG FRONTEND_SHA256="94f912726967f5ad8e5f841c3ad1b0ece9ea017355bc3ce7232517ce5fcad96a"
+ARG FRONTEND_RELEASE="v2026.12.06.1"
+ARG FRONTEND_WHEEL="music_assistant_frontend-2026.12.6.1-py3-none-any.whl"
+ARG FRONTEND_SHA256="c06a7ce20266901ac7beb408b3bc39e4929ba159e39f6df5772b48dcb39dd1b8"
 
 # The frontend version this server release pins for itself. The fork wheel is
 # installed over that package with --no-deps, so the server's own expectation
@@ -83,7 +83,6 @@ RUN set -eu \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_cast_delay.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_cast_status.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_timing_status.py \
-    && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_output_delay_compat.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_controller_switch.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_discovery_status.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_non_audio_clients.py \

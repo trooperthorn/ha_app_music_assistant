@@ -1,7 +1,7 @@
 # Library Enrichment implementation slice
 
 This experimental, opt-in plugin starts the phased preservation roadmap. It is
-compatible only with Music Assistant 2.10.4 and its Spotify provider private hooks.
+compatible only with Music Assistant 2.10.15 and its Spotify provider private hooks.
 The image build installs it; an administrator must add Library Enrichment as a
 provider before its commands are registered. It never auto-starts a capture.
 

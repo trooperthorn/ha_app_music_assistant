@@ -24,7 +24,7 @@ recovery = _module(ROOT / "scripts/recovery_set.py", "recovery_set")
 store_module = _module(
     ROOT / "music_assistant_lm/providers/library_enrichment/store.py", "enrichment_store_for_recovery"
 )
-VERSIONS = {"app": "2026.09.22.2", "server": "2.10.4", "frontend": "2026.9.22.1"}
+VERSIONS = {"app": "2026.09.22.2", "server": "2.10.15", "frontend": "2026.9.22.1"}
 
 
 def _data(root: Path) -> Path:

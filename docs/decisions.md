@@ -1,5 +1,24 @@
 # Decisions
 
+## Server 2.10.15: a rename of the 2.10.14 move, no anchor changes (2026-12-06)
+
+2.10.15 shipped before the 2.10.14 move merged, and the sync always takes the
+latest stable server, so the move goes straight to 2.10.15. Its seven
+commits touch Smart Fades, SoundCloud, WiiM, WebDAV, Local files, config
+migrations and provider loading. Every fixture under `tests/fixtures/` is
+byte-identical (same git blob) to its source file at both tags, aiosendspin
+stays at 11.0.0, the library schema stays 58, and the Spotify provider that
+Library Enrichment hooks into is unchanged. The one renamed server API
+(`load_provider(remove_if_unsupported=...)` -> `auto_setup`) is not called
+by this app, and the fork's plugin providers keep the three-argument
+`setup()` that 2.10.15 still calls for them. The fixtures were renamed
+`*_2_10_15.py`, and `SUPPORTED_SERVER` and `PINNED_SERVER_VERSION` moved to
+2.10.15. A new `settings.json` marker for Smart Fades leaves the server ID
+and encryption key, which the recovery verifier checks, where they were.
+
+The same sync pinned fork frontend `v2026.12.06.1`, the first release whose
+build attestation `scripts/sync_upstream.py` can verify.
+
 ## NET_RAW and the other dropped defaults are not requested (2026-12-03)
 
 Supervisor 2026.12 removes `NET_RAW`, `MKNOD`, `AUDIT_WRITE` and `SETFCAP`
@@ -32,6 +51,49 @@ Revisit when any of these happens: the device test logs
 four; the server image gains an `arping` binary (`getmac` would then
 prefer it over the neighbor table); a provider starts opening `SOCK_RAW`
 or `AF_PACKET`; or upstream adds one of the four to its manifest.
+
+## Server 2.10.14 compat: aiosendspin 11, anchor moves, one patch retired (2026-12-01)
+
+Every scheduled `Sync upstream` run since the 2.10.5 release failed at
+`test_the_fixture_matches_the_pinned_server_release`, so the app stayed on
+server 2.10.4 and fork frontend `v2026.09.23.2` while newer wheels piled up.
+Moving to 2.10.14 (the latest stable; 2.11 is still beta and not adopted) also
+moves aiosendspin from 9.1.1 to 11.0.0 (`requirements_all.txt`), so every
+`*_2_10_4.py` and `*_9_1_1.py` fixture was refreshed verbatim from the 2.10.14
+tag and the aiosendspin 11.0.0 wheel and renamed. Library DB schema (58) and
+API schema (65) are unchanged.
+
+Anchor changes, each re-checked for what the patch claims to do:
+
+- `sendspin_opus_bitrate`: aiosendspin now encodes Opus from a local 16-bit
+  `bit_depth`, and the Sendspin format entry gained a sample-rate entry after
+  it; the bitrate entry now follows that sample-rate entry.
+- `sendspin_availability`: availability moved into `set_availability`, which
+  emits a client-level `ClientAvailabilityChangedEvent` that the MA player does
+  not handle. The patch signals the server-level client update there instead.
+- `sendspin_cast_delay`: the delay gate is now `_OUTPUT_DELAY_COMMANDS`.
+- `sendspin_cast_status`: the controller gained `on_cast_synced`, the launch
+  path clears `_cast_app_connected`; the new "receiver refused the launch"
+  path now also publishes `launch_failed`.
+- `sendspin_timing_status`: `StaticDelayChangedEvent` is now
+  `OutputDelayChangedEvent(output_delay_ms=...)`.
+- `sendspin_controller_switch`: only the comment after the command list moved.
+  aiosendspin's controller group role advertises `switch` itself, so this
+  patch is a candidate for retirement.
+- `play_source_steer`: the resolve loop is wrapped in
+  `async with play_request_deadline(...)`; the four loop anchors moved one
+  indent level, logic unchanged. The six `streams/audio.py` anchors held.
+
+`sendspin_output_delay_compat` was retired, not ported: aiosendspin 11.0.0 and
+server 2.10.14 ship everything it backported (see
+[Sendspin output delay wire compatibility](sendspin-wire-compatibility.md)).
+Its test now asserts the same behavior against the unpatched modules.
+
+`SUPPORTED_SERVER` (Library Enrichment) and `PINNED_SERVER_VERSION`
+(`scripts/recovery_set.py`) moved to 2.10.14 after a review of every server
+symbol, Spotify private hook, table and settings key they use: all present and
+unchanged in meaning. Recovery sets created under 2.10.4 no longer verify with
+the current script; use the script from an earlier commit for those.
 
 ## Server 2.10.4 compat: fixtures carried a latent bare-except bug (2026-09-19)
 

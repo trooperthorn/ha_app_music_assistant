@@ -71,7 +71,7 @@ What was read, and what it showed:
 
 | Capability | Result | Evidence |
 | --- | --- | --- |
-| `NET_RAW` | Not needed | No `SOCK_RAW`, `AF_PACKET`, `IPPROTO_ICMP`, `IPPROTO_RAW`, `AF_BLUETOOTH`, scapy or icmplib under `music_assistant/` at server tags 2.10.4 and 2.10.14, in `music_assistant_lm/`, or in `tests/fixtures/`. |
+| `NET_RAW` | Not needed | No `SOCK_RAW`, `AF_PACKET`, `IPPROTO_ICMP`, `IPPROTO_RAW`, `AF_BLUETOOTH`, scapy or icmplib under `music_assistant/` at server tags 2.10.4, 2.10.14 and 2.10.15, in `music_assistant_lm/`, or in `tests/fixtures/`. |
 | `MKNOD` | Not needed | No `mknod` in this app's Dockerfile, in `mass_with_drive.py`, or in the server's `Dockerfile` and `Dockerfile.base`. The only matches are browser JavaScript in the Snapcast web client. |
 | `AUDIT_WRITE` | Not needed | The server base image installs no `sshd` and no PAM stack. |
 | `SETFCAP` | Not needed | No `setcap` in any Dockerfile; this app adds only `exfatprogs` and `rsync`. |

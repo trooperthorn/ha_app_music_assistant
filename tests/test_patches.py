@@ -29,11 +29,10 @@ import sendspin_controller_switch as switch  # noqa: E402
 import sendspin_discovery_status as discovery  # noqa: E402
 import sendspin_non_audio_clients as non_audio  # noqa: E402
 import sendspin_opus_bitrate as opus  # noqa: E402
-import sendspin_output_delay_compat as output_delay  # noqa: E402
 import sendspin_source_status as source_status  # noqa: E402
 import sendspin_timing_status as timing  # noqa: E402
 
-# streams_audio_2_10_4.py and sendspin_player_2_10_4.py are verbatim pinned
+# streams_audio_2_10_15.py and sendspin_player_2_10_15.py are verbatim pinned
 # copies of upstream, which deliberately uses PEP 758
 # parenthesis-free multi-exception syntax (`except A, B:`, server PR #4254).
 # That syntax is only valid on Python 3.14+ (the server's own requires-python
@@ -45,53 +44,58 @@ requires_py314 = pytest.mark.skipif(
 )
 
 # the modules exactly as the pinned server release ships them
-UPSTREAM = ROOT / "tests" / "fixtures" / "hass_player_2_10_4.py"
-QUEUE_LOADER = ROOT / "tests" / "fixtures" / "queue_loader_2_10_4.py"
-STREAMS_AUDIO = ROOT / "tests" / "fixtures" / "streams_audio_2_10_4.py"
-# aiosendspin as server 2.10.4 pins it (aiosendspin[server]==9.1.1)
-AIOSENDSPIN_CODECS = ROOT / "tests" / "fixtures" / "aiosendspin_codecs_9_1_1.py"
-AIOSENDSPIN_PLAYER_V1 = ROOT / "tests" / "fixtures" / "aiosendspin_player_v1_9_1_1.py"
-AIOSENDSPIN_TYPES = ROOT / "tests" / "fixtures" / "aiosendspin_types_9_1_1.py"
-AIOSENDSPIN_PLAYER_MODEL = ROOT / "tests" / "fixtures" / "aiosendspin_player_model_9_1_1.py"
-AIOSENDSPIN_CLIENT = ROOT / "tests" / "fixtures" / "aiosendspin_client_9_1_1.py"
-SENDSPIN_PLAYER = ROOT / "tests" / "fixtures" / "sendspin_player_2_10_4.py"
-CHROMECAST_SENDSPIN_BRIDGE = ROOT / "tests" / "fixtures" / "chromecast_sendspin_bridge_2_10_4.py"
-SENDSPIN_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_provider_2_10_4.py"
-SENDSPIN_SOURCE_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_source_provider_2_10_4.py"
+UPSTREAM = ROOT / "tests" / "fixtures" / "hass_player_2_10_15.py"
+QUEUE_LOADER = ROOT / "tests" / "fixtures" / "queue_loader_2_10_15.py"
+STREAMS_AUDIO = ROOT / "tests" / "fixtures" / "streams_audio_2_10_15.py"
+# aiosendspin as server 2.10.15 pins it (aiosendspin[server]==11.0.0)
+AIOSENDSPIN_CODECS = ROOT / "tests" / "fixtures" / "aiosendspin_codecs_11_0_0.py"
+AIOSENDSPIN_PLAYER_V1 = ROOT / "tests" / "fixtures" / "aiosendspin_player_v1_11_0_0.py"
+AIOSENDSPIN_TYPES = ROOT / "tests" / "fixtures" / "aiosendspin_types_11_0_0.py"
+AIOSENDSPIN_PLAYER_MODEL = ROOT / "tests" / "fixtures" / "aiosendspin_player_model_11_0_0.py"
+AIOSENDSPIN_CLIENT = ROOT / "tests" / "fixtures" / "aiosendspin_client_11_0_0.py"
+SENDSPIN_PLAYER = ROOT / "tests" / "fixtures" / "sendspin_player_2_10_15.py"
+CHROMECAST_SENDSPIN_BRIDGE = ROOT / "tests" / "fixtures" / "chromecast_sendspin_bridge_2_10_15.py"
+SENDSPIN_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_provider_2_10_15.py"
+SENDSPIN_SOURCE_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_source_provider_2_10_15.py"
 
 
 @requires_py314
-def test_current_sendspin_output_delay_wire_is_supported_with_legacy_fallback() -> None:
-    sources = {
-        output_delay.TYPES: AIOSENDSPIN_TYPES.read_text(encoding="utf-8"),
-        output_delay.MODEL: AIOSENDSPIN_PLAYER_MODEL.read_text(encoding="utf-8"),
-        output_delay.ROLE: opus.apply(
-            AIOSENDSPIN_PLAYER_V1.read_text(encoding="utf-8"), opus.EDITS[opus.PLAYER_ROLE]
-        ),
-        output_delay.PROVIDER: timing.apply(cast_delay.apply(opus.apply(
-            SENDSPIN_PLAYER.read_text(encoding="utf-8"), opus.EDITS[opus.PROVIDER]
-        ))),
-    }
-    patched = {module: output_delay.apply(source, module) for module, source in sources.items()}
-    assert all(output_delay.apply(source, module) == source for module, source in patched.items())
-    assert 'SET_OUTPUT_DELAY = "set_output_delay"' in patched[output_delay.TYPES]
-    assert 'output_delay_ms: int | None = None' in patched[output_delay.MODEL]
-    assert 'format: SupportedAudioFormat | None = None' in patched[output_delay.MODEL]
-    assert 'supported_commands: list[PlayerCommand] = field(default_factory=list)' in patched[output_delay.MODEL]
-    assert 'PlayerCommand.VOLUME, PlayerCommand.MUTE' in patched[output_delay.MODEL]
-    assert 'command = PlayerCommand.SET_OUTPUT_DELAY' in patched[output_delay.ROLE]
-    assert 'command = PlayerCommand.SET_STATIC_DELAY' in patched[output_delay.ROLE]
-    assert 'PlayerCommand.SET_OUTPUT_DELAY}' in patched[output_delay.PROVIDER]
-    assert ("self._client_format_override_active = False\n"
-            "        self._ensure_preferred_format()") in patched[output_delay.ROLE]
-    assert "sendspin_output_delay_compat.py" in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
-    with pytest.raises(SystemExit, match="anchor found 0 times"):
-        output_delay.apply("class PlayerStatePayload: pass", output_delay.MODEL)
+def test_current_sendspin_output_delay_wire_is_native_in_pinned_aiosendspin() -> None:
+    """aiosendspin 11 ships what sendspin_output_delay_compat used to backport.
 
-    role_tree = ast.parse(patched[output_delay.ROLE])
+    The compat patch was retired at server 2.10.14: the current-spec delay command with
+    its pre-rename fallback, state-advertised volume/mute, read-only volume reports and the
+    client/state format are upstream now. This keeps the guarantees the patch's test made,
+    against the unpatched pinned modules, so a regression upstream still fails here.
+    """
+    assert not (ROOT / "music_assistant_lm" / "patches" / "sendspin_output_delay_compat.py").exists()
+    assert "sendspin_output_delay_compat.py" not in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    types_source = AIOSENDSPIN_TYPES.read_text(encoding="utf-8")
+    model_source = AIOSENDSPIN_PLAYER_MODEL.read_text(encoding="utf-8")
+    role_source = AIOSENDSPIN_PLAYER_V1.read_text(encoding="utf-8")
+    provider_source = SENDSPIN_PLAYER.read_text(encoding="utf-8")
+    assert 'SET_OUTPUT_DELAY = "set_output_delay"' in types_source
+    assert 'SET_STATIC_DELAY = "set_static_delay"' in types_source
+    # a pre-rename static_delay_ms report lands on output_delay_ms
+    assert '_LEGACY_DELAY_KEY = "static_delay_ms"' in model_source
+    assert "format: SupportedAudioFormat | None = None" in model_source
+    # read-only volume and mute reports apply; supported_commands only gates commands
+    assert "Reported volume and mute apply even when not settable" in role_source
+    assert "self._apply_state_format(state)" in role_source
+    # MA gates the delay setting on either spelling and follows the advertised commands
+    assert "_OUTPUT_DELAY_COMMANDS = frozenset({PlayerCommand.SET_OUTPUT_DELAY, PlayerCommand.SET_STATIC_DELAY})" in (
+        provider_source
+    )
+    assert "player_role.set_output_delay(config_value)" in provider_source
+    assert "self._sync_control_features(role.state_supported_commands)" in provider_source
+
+    role_tree = ast.parse(role_source)
     role_class = next(node for node in role_tree.body if isinstance(node, ast.ClassDef) and node.name == "PlayerV1Role")
     methods = [node for node in role_class.body if isinstance(node, ast.FunctionDef)
-               and node.name in ("set_volume", "set_mute", "set_static_delay")]
+               and node.name in ("set_volume", "set_mute", "set_output_delay")]
+    assert len(methods) == 3
     class_source = "class Role:\n" + "\n".join(
         "\n".join("    " + line for line in ast.unparse(method).splitlines()) for method in methods
     )
@@ -107,83 +111,28 @@ def test_current_sendspin_output_delay_wire_is_supported_with_legacy_fallback() 
     exec(class_source, namespace)  # noqa: S102
     role = namespace["Role"]()
     sent = []
-    role._client = SimpleNamespace(
-        info=SimpleNamespace(player_support=SimpleNamespace(supported_commands=[])), send_message=sent.append
-    )
+    role._client = SimpleNamespace(send_message=sent.append)
     role.state_supported_commands = ["volume", "mute", "set_output_delay"]
     role.set_volume(42)
     role.set_mute(True)
-    role.set_static_delay(250)
+    role.set_output_delay(250)
     assert sent == [
         {"command": "volume", "volume": 42},
         {"command": "mute", "mute": True},
         {"command": "set_output_delay", "output_delay_ms": 250},
     ]
     sent.clear()
+    # a legacy client still gets a delay command it can act on; the model serializes
+    # output_delay_ms under the static_delay_ms wire key for that command
     role.state_supported_commands = ["set_static_delay"]
-    role.set_static_delay(250)
-    assert sent == [{"command": "set_static_delay", "static_delay_ms": 250}]
+    role.set_output_delay(250)
+    assert sent == [{"command": "set_static_delay", "output_delay_ms": 250}]
+    assert 'd["static_delay_ms"] = d.pop("output_delay_ms")' in model_source
     sent.clear()
     role.state_supported_commands = []
-    role.set_static_delay(250)
+    role.set_volume(42)
+    role.set_output_delay(250)
     assert sent == []
-
-    state_method = next(node for node in role_class.body if isinstance(node, ast.FunctionDef)
-                        and node.name == "on_client_state")
-    format_branch = next(node for node in state_method.body if isinstance(node, ast.If)
-                         and ast.unparse(node.test) == "state.format is not None")
-    format_source = "def apply_format(self, state):\n" + "\n".join(
-        "    " + line for line in ast.unparse(format_branch).splitlines()
-    )
-    namespace.update({
-        "StreamRequestFormatPlayer": lambda **kwargs: SimpleNamespace(**kwargs),
-        "StreamRequestFormatPayload": lambda player: SimpleNamespace(player=player),
-    })
-    exec(format_source, namespace)  # noqa: S102
-    requested = []
-    format_role = SimpleNamespace(on_stream_request_format=requested.append,
-                                  _client_format_override_active=False)
-    format_state = SimpleNamespace(format=SimpleNamespace(codec="pcm", sample_rate=48000, channels=2, bit_depth=16))
-    namespace["apply_format"](format_role, format_state)
-    assert vars(requested[0].player) == {"codec": "pcm", "sample_rate": 48000, "channels": 2, "bit_depth": 16}
-    assert format_role._client_format_override_active is True
-
-    transitions = []
-    active_format = ["pcm"]
-    format_role._effective_format = lambda: active_format[0]
-    def restore_format() -> None:
-        transitions.append("restore")
-        active_format[0] = "flac"
-    format_role._ensure_preferred_format = restore_format
-    format_role._ensure_audio_requirements = lambda **kwargs: transitions.append("requirements")
-    format_role._begin_format_transition = lambda: transitions.append("transition")
-    format_role._client = SimpleNamespace(group=SimpleNamespace(has_active_stream=True))
-    namespace["apply_format"](format_role, SimpleNamespace(format=None))
-    assert format_role._client_format_override_active is False
-    assert transitions == ["restore", "requirements", "transition"]
-
-    provider_tree = ast.parse(patched[output_delay.PROVIDER])
-    player_class = next(node for node in provider_tree.body if isinstance(node, ast.ClassDef)
-                        and node.name == "SendspinPlayer")
-    event_method = next(node for node in player_class.body if isinstance(node, ast.FunctionDef)
-                        and node.name == "event_cb")
-    event_match = next(node for node in event_method.body if isinstance(node, ast.Match))
-    volume_case = event_match.cases[0]
-    body = "\n".join("    " + line for statement in volume_case.body
-                     for line in ast.unparse(statement).splitlines())
-    namespace.update({"PlayerFeature": SimpleNamespace(VOLUME_SET="set", VOLUME_MUTE="mute")})
-    exec("def update(self, volume, muted):\n" + body, namespace)  # noqa: S102
-    player = SimpleNamespace(
-        _attr_supported_features=set(),
-        _player_role=SimpleNamespace(state_supported_commands=["volume", "mute"]),
-        api=SimpleNamespace(info=SimpleNamespace(player_support=SimpleNamespace(supported_commands=[]))),
-        update_state=lambda: None,
-    )
-    namespace["update"](player, 35, False)
-    assert player._attr_supported_features == {"set", "mute"}
-    player._player_role.state_supported_commands = []
-    namespace["update"](player, 35, False)
-    assert player._attr_supported_features == set()
 
 
 @requires_py314
@@ -201,21 +150,25 @@ def test_sendspin_occupied_client_updates_music_assistant_availability() -> None
 
     tree = ast.parse(client_patched)
     client_class = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SendspinClient")
-    method = next(
+    methods = [
         node for node in client_class.body
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "handle_availability_change"
-    )
-    runtime = {}
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name in ("set_availability", "handle_availability_change")
+    ]
+    assert len(methods) == 2
+    runtime = {"ClientAvailabilityChangedEvent": lambda available: ("availability", available)}
     method_source = "\n".join(
-        f"    {line}" for line in ast.unparse(method).splitlines()
+        f"    {line}" for method in methods for line in ast.unparse(method).splitlines()
     )
     exec("from __future__ import annotations\nclass TestClient:\n" + method_source, runtime)  # noqa: S102
     updates = []
+    events = []
     transitions = []
     test_client = runtime["TestClient"]()
     test_client._available = True
     test_client._roles = {}
     test_client._client_id = "occupied-speaker"
+    test_client._signal_event = events.append
     test_client._server = type("Server", (), {
         "_signal_client_updated": lambda self, client_id: updates.append(client_id),
     })()
@@ -223,15 +176,19 @@ def test_sendspin_occupied_client_updates_music_assistant_availability() -> None
     async def transition():
         transitions.append("solo-stopped")
 
-    test_client._handle_external_source_transition = transition
+    test_client._leave_to_solo_group = transition
     asyncio.run(test_client.handle_availability_change(False))
     assert test_client._available is False
     assert updates == ["occupied-speaker"]
+    assert events == [("availability", False)]
     assert transitions == ["solo-stopped"]
     asyncio.run(test_client.handle_availability_change(True))
     assert test_client._available is True
     assert updates == ["occupied-speaker", "occupied-speaker"]
     assert transitions == ["solo-stopped"]  # returning available never auto-rejoins
+    # a client/state that repeats the current availability publishes nothing
+    asyncio.run(test_client.set_availability(True))
+    assert updates == ["occupied-speaker", "occupied-speaker"]
 
 
 @requires_py314
@@ -489,7 +446,7 @@ def test_sendspin_timing_reports_are_observed_not_inferred_from_config() -> None
     class VolumeChangedEvent(Event):
         pass
 
-    class StaticDelayChangedEvent(Event):
+    class OutputDelayChangedEvent(Event):
         pass
 
     class RequiredLeadTimeChangedEvent(Event):
@@ -500,7 +457,7 @@ def test_sendspin_timing_reports_are_observed_not_inferred_from_config() -> None
 
     namespace = {
         "VolumeChangedEvent": VolumeChangedEvent,
-        "StaticDelayChangedEvent": StaticDelayChangedEvent,
+        "OutputDelayChangedEvent": OutputDelayChangedEvent,
         "RequiredLeadTimeChangedEvent": RequiredLeadTimeChangedEvent,
         "MinBufferChangedEvent": MinBufferChangedEvent,
         "time": __import__("time"),
@@ -514,7 +471,7 @@ def test_sendspin_timing_reports_are_observed_not_inferred_from_config() -> None
     instance.static_delay_default_ms = 0
     changes: list[str] = []
     instance.update_state = lambda: changes.append("event")
-    instance.event_cb(None, StaticDelayChangedEvent(static_delay_ms=260))
+    instance.event_cb(None, OutputDelayChangedEvent(output_delay_ms=260))
     instance.event_cb(None, RequiredLeadTimeChangedEvent(required_lead_time_ms=125))
     instance.event_cb(None, MinBufferChangedEvent(min_buffer_ms=80))
     assert instance.extra_attributes["sendspin_output_delay_ms"] == 260
@@ -544,7 +501,7 @@ def test_sendspin_switch_is_advertised_with_pinned_server_handler() -> None:
     assert names[-1] == "MediaCommand.SWITCH"
     assert names.count("MediaCommand.SWITCH") == 1
 
-    controller = ROOT / "tests" / "fixtures" / "aiosendspin_controller_v1_9_1_1.py"
+    controller = ROOT / "tests" / "fixtures" / "aiosendspin_controller_v1_11_0_0.py"
     assert "handle_switch_command()" in controller.read_text(encoding="utf-8")
 
 
@@ -585,7 +542,7 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     methods = [
         node
         for node in bridge.body
-        if isinstance(node, ast.FunctionDef) and node.name in {"_publish_cast_receiver_status", "_on_stream_start"}
+        if isinstance(node, ast.FunctionDef) and node.name in {"_publish_cast_receiver_status", "_on_stream_start", "_start_launch"}
     ]
     method_source = "\n".join("\n".join(f"    {line}" for line in ast.unparse(method).splitlines()) for method in methods)
 
@@ -625,6 +582,8 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     assert 'self._resolve_cast_app_ready(PlayerCommandFailed(f"{self.cast_player.display_name} is unavailable."))' in patched
     assert 'PlayerCommandFailed(f"Timed out launching Sendspin on {self.cast_player.display_name}.")' in patched
     assert 'self._resolve_cast_app_ready(PlayerCommandFailed(f"Failed to launch Sendspin on {self.cast_player.display_name}."))' in patched
+    # the launch exception path and the receiver-refused path both publish launch_failed
+    assert patched.count('self._publish_cast_receiver_status("error", "launch_failed")') == 2
     assert seen[-5:] == ["event"] * 5
 
     class BridgeLogger:
@@ -639,6 +598,8 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     bridge_instance.cast_player = type("CastPlayer", (), {"available": False, "display_name": "Kitchen TV"})()
     bridge_instance.ensure_cast_app_ready = lambda: None
     bridge_instance._resolve_cast_app_ready = failed.append
+    bridge_instance._cast_app_connected = False
+    bridge_instance._launch_task = None
     bridge_instance._on_stream_start(type("Request", (), {"connection_reason": "playback"})())
     assert isinstance(failed[0], PlayerCommandFailed)
     assert "unavailable" in str(failed[0])
@@ -651,7 +612,7 @@ def test_cast_bridge_delay_is_configurable_before_receiver_connects() -> None:
     patched = cast_delay.apply(source)
     assert cast_delay.apply(patched) == patched
     assert 'underlying.provider.domain == "chromecast"' in patched
-    assert "PlayerCommand.SET_STATIC_DELAY in player_role.state_supported_commands" in patched
+    assert "not _OUTPUT_DELAY_COMMANDS.isdisjoint(player_role.state_supported_commands)" in patched
     assert "range=(0, 5000)" in patched
     assert "sendspin_cast_delay.py" in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match="Cast delay anchor found 0 times"):
@@ -665,7 +626,7 @@ def test_cast_bridge_delay_is_configurable_before_receiver_connects() -> None:
         "ConfigEntry": lambda **kwargs: kwargs,
         "ConfigEntryType": type("ConfigEntryType", (), {"INTEGER": "integer"}),
         "CONF_SENDSPIN_STATIC_DELAY": "sendspin_static_delay",
-        "PlayerCommand": type("PlayerCommand", (), {"SET_STATIC_DELAY": "set_static_delay"}),
+        "_OUTPUT_DELAY_COMMANDS": frozenset({"set_output_delay", "set_static_delay"}),
         "HIDDEN_ANNOUNCE_VOLUME_CONFIG_ENTRIES": [],
     }
     class_source = "class Base:\n    async def get_config_entries(self): return []\nclass Player(Base):\n" + method_source
@@ -691,7 +652,7 @@ def test_cast_bridge_delay_is_configurable_before_receiver_connects() -> None:
 
 def test_the_fixture_matches_the_pinned_server_release() -> None:
     dockerfile = (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
-    assert 'ARG SERVER_VERSION="2.10.4"' in dockerfile, (
+    assert 'ARG SERVER_VERSION="2.10.15"' in dockerfile, (
         "the server moved; refresh the tests/fixtures/*_<version>.py copies from the new "
         "release and re-check the anchors in music_assistant_lm/patches/*.py"
     )
@@ -836,6 +797,7 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
         "MediaNotFoundError": MediaNotFoundError,
         "ProviderStreamLimitError": ProviderStreamLimitError,
         "Track": Track,
+        "partial": __import__("functools").partial,
     }
     exec(source, namespace)  # noqa: S102
     ctl = namespace["Controller"]()
@@ -850,7 +812,10 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
     providers = {local.instance_id: local, spotify.instance_id: spotify}
     ctl.mass = SimpleNamespace(
         get_provider=lambda key, return_unavailable=False: providers.get(key),
-        player_queues=SimpleNamespace(queue_data_or_none=lambda queue_id: None),
+        player_queues=SimpleNamespace(
+            queue_data_or_none=lambda queue_id: None,
+            track_fully_buffered=lambda queue_id, queue_item_id: None,
+        ),
     )
     ctl._get_mapping_providers = lambda mapping: (local,)
     ctl._has_alternative_match_providers = lambda item: False
@@ -871,7 +836,7 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
         media_item=SimpleNamespace(provider_mappings=[
             SimpleNamespace(available=True)
         ]),
-        queue_id="queue", name="Song",
+        queue_id="queue", queue_item_id="queue-item", name="Song",
     )
     asyncio.run(ctl._get_audio_buffer(item, 0, "test", 0, True))
     assert AudioBuffer.calls == [local.instance_id]

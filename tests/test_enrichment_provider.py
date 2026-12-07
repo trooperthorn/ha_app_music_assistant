@@ -70,7 +70,7 @@ def plugin(monkeypatch, tmp_path):
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, "tested_enrichment", module)
     spec.loader.exec_module(module)
-    monkeypatch.setattr(module, "version", lambda name: "2.10.4")
+    monkeypatch.setattr(module, "version", lambda name: "2.10.15")
     provider = module.LibraryEnrichmentProvider()
     spotify = types.SimpleNamespace(instance_id="spotify-a", domain="spotify", available=True)
     handlers = []
@@ -949,9 +949,9 @@ def test_diagnostics_report_build_and_redacted_store_health(plugin):
 
     assert result["api_version"] == 1
     assert result["build"] == {
-        "server_version": "2.10.4",
-        "frontend_version": "2.10.4",
-        "supported_server": "2.10.4",
+        "server_version": "2.10.15",
+        "frontend_version": "2.10.15",
+        "supported_server": "2.10.15",
         "server_compatible": True,
     }
     assert result["store"]["queues"]["capture"] == {"failed": 1}

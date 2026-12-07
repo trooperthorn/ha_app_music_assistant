@@ -4,10 +4,39 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Final
 
 from mashumaro.types import Discriminator
 
 from .base import SendspinConfig, SendspinModel
+
+# Wire names the spec has replaced, kept readable so an existing client still parses.
+SUPERSEDED_NAME_BY_CURRENT: Final[dict[str, str]] = {
+    # DEPRECATED(spec-pr-163): remove in aiosendspin <version>
+    "client-stream/start": "client_stream/start",
+    "client-stream/end": "client_stream/end",
+}
+
+
+_CURRENT_BY_SUPERSEDED: Final[dict[str, str]] = {
+    superseded: current for current, superseded in SUPERSEDED_NAME_BY_CURRENT.items()
+}
+
+
+def replacement_for(message_type: str) -> str | None:
+    """Return the name that replaced ``message_type``, or None if nothing did."""
+    return _CURRENT_BY_SUPERSEDED.get(message_type)
+
+
+def _client_message_tags(variant: type) -> list[str]:
+    """Return every ``type`` value that names ``variant``, current spelling first."""
+    # Read off the class itself: a base or mixin without its own ``type`` names nothing,
+    # and raising here would take down parsing for every client message.
+    current = variant.__dict__.get("type")
+    if not isinstance(current, str):
+        return []
+    superseded = SUPERSEDED_NAME_BY_CURRENT.get(current)
+    return [current] if superseded is None else [current, superseded]
 
 
 # Base message classes
@@ -18,7 +47,9 @@ class ClientMessage(SendspinModel):
     class Config(SendspinConfig):
         """Config for parsing json messages."""
 
-        discriminator = Discriminator(field="type", include_subtypes=True)
+        discriminator = Discriminator(
+            field="type", include_subtypes=True, variant_tagger_fn=_client_message_tags
+        )
 
 
 @dataclass
@@ -52,13 +83,6 @@ def undefined_field() -> UndefinedField:
 # Enums
 
 
-class TrustLevel(Enum):
-    """Trust a client extends to a server, governing allowed management operations."""
-
-    NONE = "none"
-    USER = "user"
-
-
 class Roles(Enum):
     """Client roles with explicit versioning."""
 
@@ -77,7 +101,7 @@ class Roles(Enum):
     VISUALIZER = "visualizer@v1"
     """
     Visualizes music. Has preferred format for audio features (FFT spectrum,
-    loudness, beats, peaks, pitch).
+    loudness, beats, peaks).
     """
     COLOR = "color@v1"
     """Receives colors derived from the current audio."""
@@ -107,6 +131,7 @@ class BinaryMessageType(Enum):
     """Loudness frame (Visualizer role, slot 0). Also reused for the legacy
     `visualizer@_draft_r1` `VISUALIZATION_DATA` blob — same wire byte, the
     negotiated role's `get_binary_handling` selects the framing."""
+    # DEPRECATED(spec-pr-86): remove in aiosendspin <version>
     VISUALIZATION_DATA = 16  # noqa: PIE796
     """Alias of `VISUALIZATION_LOUDNESS` for the legacy draft_r1 wire."""
     VISUALIZATION_BEAT = 17
@@ -117,8 +142,13 @@ class BinaryMessageType(Enum):
     """Display-binned spectrum (Visualizer role, slot 3)."""
     VISUALIZATION_PEAK = 20
     """Energy onset event with strength (Visualizer role, slot 4)."""
+    # DEPRECATED(spec-pr-86): remove in aiosendspin <version>
     VISUALIZATION_PITCH = 21
-    """Perceived pitch (MIDI 8.8 + confidence) (Visualizer role, slot 5)."""
+    """Deprecated perceived pitch (MIDI 8.8 + confidence) (Visualizer role, slot 5).
+
+    The spec reserves type 21. The server only sends it to legacy `visualizer@v1`
+    connections, and the client SDK ignores it.
+    """
 
     # Source role (bits 000011xx, IDs 12-15):
     SOURCE_AUDIO_CHUNK = 12
@@ -134,7 +164,7 @@ class RepeatMode(Enum):
 
 
 class SignalState(Enum):
-    """Line-sensing/signal presence reported by a source that supports it."""
+    """Whether a source has input audio to offer."""
 
     PRESENT = "present"
     ABSENT = "absent"
@@ -161,6 +191,9 @@ class PlayerCommand(Enum):
 
     VOLUME = "volume"
     MUTE = "mute"
+    SET_OUTPUT_DELAY = "set_output_delay"
+    # DEPRECATED(spec-pr-164): remove in aiosendspin <version>
+    # Removed from the spec, still served to clients that declare it.
     SET_STATIC_DELAY = "set_static_delay"
 
 
@@ -187,6 +220,8 @@ class MediaCommand(Enum):
 class PictureFormat(Enum):
     """Supported image formats for artwork/media art."""
 
+    # DEPRECATED(spec-pr-168): remove in aiosendspin <version>
+    # Removed from the spec, still served to clients that declare it.
     BMP = "bmp"
     JPEG = "jpeg"
     PNG = "png"
@@ -212,8 +247,9 @@ class ConnectionReason(Enum):
     """Server is performing a pairing handshake."""
     PLAYBACK = "playback"
     """Server needs client for active or upcoming playback."""
+    # DEPRECATED(spec-pr-183): remove in aiosendspin <version>
     MANAGEMENT = "management"
-    """Server is opening a dedicated management session."""
+    """Server is opening a dedicated management session (deprecated)."""
 
 
 class Activity(Enum):
@@ -223,8 +259,9 @@ class Activity(Enum):
     """Active or upcoming playback."""
     PAIRING = "pairing"
     """A pairing exchange."""
+    # DEPRECATED(spec-pr-183): remove in aiosendspin <version>
     MANAGEMENT = "management"
-    """A dedicated management session."""
+    """A dedicated management session (deprecated)."""
 
 
 class GoodbyeReason(Enum):
@@ -239,7 +276,7 @@ class GoodbyeReason(Enum):
     USER_REQUEST = "user_request"
     """User explicitly requested to disconnect from this server."""
     UNAUTHORIZED = "unauthorized"
-    """Server requested an activity the client's trust level does not permit."""
+    """Server requested an activity the client is not authorized for."""
     PAIRING_REQUIRED = "pairing_required"
     """Server requested playback but the client requires pairing first."""
     CONCURRENT_ATTEMPT = "concurrent_attempt"
@@ -251,9 +288,23 @@ class GoodbyeReason(Enum):
 class PairMethod(Enum):
     """A pairing method a client offers or a server selects."""
 
-    DYNAMIC_PIN = "dynamic_pin"
+    DYNAMIC_PAIRING_CODE = "dynamic_pairing_code"
     PAIRING_PSK = "pairing_psk"
-    STATIC_PIN = "static_pin"
+    STATIC_PAIRING_CODE = "static_pairing_code"
+
+
+class PairingCodeFormat(Enum):
+    """An emission format for the dynamic pairing code."""
+
+    DIGITS = "digits"
+    QR_CODE = "qr_code"
+
+
+# Values a pair-method descriptor may carry. A peer ignores any other value it finds there,
+# so these gate the parse as plain sets; an enum would reject the descriptor outright.
+PAIRING_CODE_FORMATS: frozenset[str] = frozenset(f.value for f in PairingCodeFormat)
+PAIRING_CODE_OUT_CHANNELS: frozenset[str] = frozenset({"display", "speaker"})
+SECRET_LOCATIONS: frozenset[str] = frozenset({"device", "leaflet", "operator"})
 
 
 class PairAbortReason(Enum):
@@ -262,15 +313,23 @@ class PairAbortReason(Enum):
     ATTEMPT_TIMEOUT = "attempt_timeout"
     CONCURRENT_ATTEMPT = "concurrent_attempt"
     METHOD_NOT_SUPPORTED = "method_not_supported"
-    PIN_LENGTH_UNACCEPTABLE = "pin_length_unacceptable"
-    PIN_MISMATCH = "pin_mismatch"
+    PAIRING_CODE_MISMATCH = "pairing_code_mismatch"
     USER_CANCELLED = "user_cancelled"
+
+
+class ServerErrorReason(Enum):
+    """Reason the server rejected a ``client/init``."""
+
+    UNSUPPORTED_VERSION = "unsupported_version"
+    UNSUPPORTED_SUITE = "unsupported_suite"
+    MALFORMED = "malformed"
 
 
 # The sender closes the connection after these abort reasons; every other reason keeps it open.
 CLOSING_ABORT_REASONS: frozenset[PairAbortReason] = frozenset({PairAbortReason.CONCURRENT_ATTEMPT})
 
 
+# DEPRECATED(spec-pr-183): remove in aiosendspin <version>
 class ManagementResult(Enum):
     """Result code carried by management/result."""
 
