@@ -211,3 +211,105 @@ def test_dockerfile_records_what_the_server_expects() -> None:
     dockerfile = (Path(__file__).resolve().parents[1] / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
     recorded = sync.read_args(dockerfile)["SERVER_EXPECTS_FRONTEND"]
     assert re.match(r"^[0-9]+\.[0-9]+\.[0-9]+$", recorded), recorded
+
+
+WHEEL_BYTES = b"wheel bytes"
+WHEEL_SHA = __import__("hashlib").sha256(WHEEL_BYTES).hexdigest()
+WHEEL_NAME = "music_assistant_frontend-2026.12.6.1-py3-none-any.whl"
+
+
+def _frontend_release(sums: str | None = None) -> dict:
+    assets = [{"name": WHEEL_NAME, "browser_download_url": "https://example.invalid/wheel"}]
+    if sums is not None:
+        assets.append({"name": "SHA256SUMS", "browser_download_url": "https://example.invalid/sums"})
+    return {"tag_name": "v2026.12.06.1", "assets": assets, "_sums": sums}
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, release: dict) -> None:
+    def fake_fetch(url: str, *, binary: bool = False):
+        if url.endswith("/wheel"):
+            return WHEEL_BYTES
+        return release["_sums"]
+
+    monkeypatch.setattr(sync, "fetch", fake_fetch)
+
+
+def test_frontend_pin_verifies_the_downloaded_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = _frontend_release(f"{WHEEL_SHA}  {WHEEL_NAME}\n")
+    _serve(monkeypatch, release)
+    seen: list[tuple[str, bytes]] = []
+    monkeypatch.setattr(sync, "verify_attestation", lambda name, data: seen.append((name, data)))
+
+    pin = sync.frontend_pin(release)
+
+    assert pin == {
+        "FRONTEND_RELEASE": "v2026.12.06.1",
+        "FRONTEND_WHEEL": WHEEL_NAME,
+        "FRONTEND_SHA256": WHEEL_SHA,
+    }
+    assert seen == [(WHEEL_NAME, WHEEL_BYTES)]
+
+
+def test_frontend_pin_refuses_an_unattested_wheel(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = _frontend_release()
+    _serve(monkeypatch, release)
+
+    def reject(name: str, data: bytes) -> None:
+        raise sync.AttestationError("no attestations found")
+
+    monkeypatch.setattr(sync, "verify_attestation", reject)
+
+    with pytest.raises(sync.AttestationError):
+        sync.frontend_pin(release)
+
+
+def test_frontend_pin_refuses_a_checksum_that_disagrees(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = _frontend_release(f"{'0' * 64}  {WHEEL_NAME}\n")
+    _serve(monkeypatch, release)
+    monkeypatch.setattr(sync, "verify_attestation", lambda name, data: None)
+
+    with pytest.raises(RuntimeError, match="SHA256SUMS lists"):
+        sync.frontend_pin(release)
+
+
+def test_verify_attestation_pins_the_signer_and_ref(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    class Done:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(sync.shutil, "which", lambda name: "gh")
+    monkeypatch.setattr(sync.subprocess, "run", lambda argv, **kw: calls.append(argv) or Done())
+
+    sync.verify_attestation(WHEEL_NAME, WHEEL_BYTES)
+
+    argv = calls[0]
+    assert argv[:3] == ["gh", "attestation", "verify"]
+    assert argv[argv.index("--repo") + 1] == "trooperthorn/HA_int_MA-UI"
+    assert argv[argv.index("--signer-workflow") + 1] == (
+        "trooperthorn/HA_int_MA-UI/.github/workflows/publish-fork.yml"
+    )
+    assert argv[argv.index("--source-ref") + 1] == "refs/heads/main"
+    assert "--deny-self-hosted-runners" in argv
+
+
+def test_verify_attestation_raises_when_gh_rejects(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Failed:
+        returncode = 1
+        stdout = ""
+        stderr = "Error: no attestations found for subject"
+
+    monkeypatch.setattr(sync.shutil, "which", lambda name: "gh")
+    monkeypatch.setattr(sync.subprocess, "run", lambda argv, **kw: Failed())
+
+    with pytest.raises(sync.AttestationError, match="no attestations found"):
+        sync.verify_attestation(WHEEL_NAME, WHEEL_BYTES)
+
+
+def test_verify_attestation_fails_closed_without_gh(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sync.shutil, "which", lambda name: None)
+
+    with pytest.raises(sync.AttestationError, match="gh CLI"):
+        sync.verify_attestation(WHEEL_NAME, WHEEL_BYTES)
