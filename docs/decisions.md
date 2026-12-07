@@ -1,5 +1,38 @@
 # Decisions
 
+## NET_RAW and the other dropped defaults are not requested (2026-12-03)
+
+Supervisor 2026.12 removes `NET_RAW`, `MKNOD`, `AUDIT_WRITE` and `SETFCAP`
+from the default capability set of app containers on new installations,
+and on all installations no later than 2027.05. An app that needs one has
+to list it in `privileged`.
+
+`config.yaml` keeps `privileged: [SYS_ADMIN, DAC_READ_SEARCH]` and adds
+nothing. A read of the server source at tags 2.10.4 and 2.10.14, the
+server's `Dockerfile` and `Dockerfile.base`, this app's Dockerfile, the
+drive wrapper and the AppArmor profile found no raw or packet socket, no
+`mknod`, no `setcap` and no audit-log writer. The evidence, the two things
+that reading source cannot settle, and the device test are in security.md
+under "Supervisor 2026.12 reduced default capabilities". The device test
+has not been run.
+
+Upstream agrees for now: `music_assistant/config.yaml` in
+`music-assistant/home-assistant-addon` at version 2.10.15 (2026-12-02)
+and the beta manifest at 2.11.0b14 both list only `SYS_ADMIN` and
+`DAC_READ_SEARCH`. `privileged` is a synced key, so if upstream adds
+`NET_RAW` later it arrives in a sync pull request, where it should be read
+against this entry instead of merged on sight.
+
+Requesting `NET_RAW` as a precaution was rejected. It is the capability
+the change exists to remove, because it lets a compromised app open raw
+and packet sockets on the host network this app already shares.
+
+Revisit when any of these happens: the device test logs
+`Operation not permitted` from a call that is confirmed to need one of the
+four; the server image gains an `arping` binary (`getmac` would then
+prefer it over the neighbor table); a provider starts opening `SOCK_RAW`
+or `AF_PACKET`; or upstream adds one of the four to its manifest.
+
 ## Server 2.10.14 compat: aiosendspin 11, anchor moves, one patch retired (2026-12-01)
 
 Every scheduled `Sync upstream` run since the 2.10.5 release failed at
