@@ -45,16 +45,26 @@ not synced; see security.md.
 `music_assistant_lm/patches/` holds small Python scripts that edit the
 installed server in place while the image builds, one script per change,
 each documenting what it changes and why. The Dockerfile runs every script
-after the frontend wheel is installed. A script is a list of exact upstream
-lines and their replacements; it refuses to run when an anchor is missing or
-ambiguous, so a server release that reshapes the edited module fails the
-image build and the sync pull request instead of shipping without the change.
-Each script is a no-op on a module it already edited.
+after the frontend wheel is installed.
 
-Today there are fourteen: ten anchor patches that rewrite exact lines in an
+Today there are sixteen: twelve anchor patches that rewrite exact lines in an
 already-installed file, and four plugin providers that add a self-contained
 new provider directory instead (see `docs/extension-points.md` for the
-distinction).
+distinction). The two shapes fail differently, which is why they are listed
+separately below.
+
+An anchor patch is a list of exact upstream lines and their replacements. It
+refuses to run when an anchor is missing or ambiguous, so a server release
+that reshapes the edited module fails the image build and the sync pull
+request instead of shipping without the change. Each anchor patch is a no-op
+on a module it already edited.
+
+A plugin installer has no anchors. It writes its provider directory into the
+installed `music_assistant/providers/` package and fails the build only when
+that package cannot be found or its own sources do not compile or parse.
+A server release that reshapes an existing module cannot break it, so the
+compatibility risk moves to the provider APIs it calls, which the tests and
+the image build's import checks cover instead.
 
 Anchor patches:
 
@@ -94,6 +104,15 @@ Anchor patches:
   web player uses it as the lower rungs of its adaptive mode and from the
   phone layout's menu. Its fixtures are pinned to the aiosendspin release
   the server pins (11.0.0 for 2.10.15).
+- `sendspin_availability.py`: makes a Sendspin player's availability follow
+  its client. aiosendspin emits a client-level availability event when a
+  client becomes occupied (for example by a solo stopped group), but it does
+  not publish the server-level client update the Music Assistant provider
+  listens for, and the player assumed it was always available, so an occupied
+  client stayed selectable. It edits aiosendspin's client to signal that
+  update on every availability change and the provider's player to read the
+  client's `available` flag on refresh. Both edits are pinned to the
+  aiosendspin release the server pins.
 - `sendspin_cast_delay.py`: exposes the Cast receiver's 0–5000 ms
   `sendspin_static_delay` setting on its derived Sendspin player before the
   receiver connects. The pinned Cast bridge already sends the saved value as
@@ -133,6 +152,15 @@ Anchor patches:
   activity, and the configured latency target. Its `api_version: 1` gates the
   frontend source controls during frontend-first releases. It does not claim an acoustic
   end-to-end latency measurement.
+- `artist_bio_provenance.py`: records which provider supplied an artist's
+  selected biography (`description_source`) and when Music Assistant observed
+  it (`description_observed_at`), because the pinned metadata merge otherwise
+  discards that. It edits the metadata model, the metadata enrichment
+  controller and the artists controller; a biography edited by hand in the
+  library is marked `manual` and kept across later provider refreshes.
+  Biographies stored before the patch stay unattributed until the next
+  metadata refresh. The timestamp is when the text was observed, not when the
+  provider wrote it.
 
 Plugin providers:
 

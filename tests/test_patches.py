@@ -658,6 +658,43 @@ def test_the_fixture_matches_the_pinned_server_release() -> None:
     )
 
 
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+    "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+}
+
+
+def test_design_doc_lists_every_build_time_script_with_the_right_counts() -> None:
+    """docs/design.md must name every script in patches/ and count them correctly.
+
+    The list there is the one place a reader learns what the image changes in the
+    server, and it drifted once already (two scripts missing and a stale count),
+    so a script added or removed without a matching doc edit fails here.
+    """
+    design = (ROOT / "docs" / "design.md").read_text(encoding="utf-8")
+    section = design.split("## Build-time edits of the server", 1)[1].split("\n## ", 1)[0]
+    anchor_part = section.split("Anchor patches:", 1)[1].split("Plugin providers:", 1)[0]
+    plugin_part = section.split("Plugin providers:", 1)[1]
+    bullet = re.compile(r"^- `([a-z0-9_]+\.py)`:", re.MULTILINE)
+    anchors = set(bullet.findall(anchor_part))
+    plugins = set(bullet.findall(plugin_part))
+    scripts = {path.name for path in (ROOT / "music_assistant_lm" / "patches").glob("*.py")}
+    assert anchors | plugins == scripts, (
+        f"missing from docs/design.md: {sorted(scripts - anchors - plugins)}; "
+        f"listed but absent: {sorted((anchors | plugins) - scripts)}"
+    )
+    assert not anchors & plugins
+    match = re.search(
+        r"Today there are (\w+): (\w+) anchor patches .*?and (\w+) plugin\s+providers",
+        section,
+        re.DOTALL,
+    )
+    assert match, "the 'Today there are N: X anchor patches ... and Y plugin providers' sentence is gone"
+    total, anchor_count, plugin_count = (_NUMBER_WORDS[word] for word in match.groups())
+    assert (total, anchor_count, plugin_count) == (len(scripts), len(anchors), len(plugins))
+
+
 def _parse_server_version(dockerfile_text: str) -> tuple[int, ...]:
     """Parse a Dockerfile's pinned SERVER_VERSION as a tuple of ints.
 

@@ -45,7 +45,10 @@ ARG SERVER_EXPECTS_FRONTEND="2.17.297"
 
 COPY --from=uv /uv /bin/uv
 # build-time edits of the upstream server: see patches/*.py for what each one
-# changes and why; every one fails the build when its anchors are gone
+# changes and why. The anchor patches fail the build when their anchors are
+# gone. The plugin installers (playlist_bridge, folder_browser, library_trash,
+# library_enrichment) have no anchors: they add a new provider directory and
+# fail only when the providers package or their own sources are unusable.
 COPY patches/ /tmp/patches/
 COPY providers/ /tmp/providers/
 # the entrypoint wrapper that mounts the music drive (docs/design.md)
