@@ -133,12 +133,14 @@ FRONTEND_PIN = re.compile(r'"music-assistant-frontend==([0-9][^"]*)"')
 
 
 def fetch(url: str, *, binary: bool = False) -> bytes | str:
+    # release asset URLs come from the GitHub API response, so the scheme is checked here
+    if not url.startswith("https://"):
+        raise ValueError(f"refusing a URL that is not https: {url}")
     request = urllib.request.Request(url, headers={"User-Agent": "ha_app_music_assistant sync"})
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token and url.startswith(API):
         request.add_header("Authorization", f"Bearer {token}")
-    # fixed https hosts only
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310  # nosec B310  # https only, checked above
         data = response.read()
     return data if binary else data.decode("utf-8")
 
@@ -158,7 +160,7 @@ def image_digest(image: str, tag: str) -> str:
     """
     token_url = f"{REGISTRY}/token?service=ghcr.io&scope=repository:{image}:pull"
     # fixed https hosts only
-    with urllib.request.urlopen(token_url, timeout=60) as response:  # noqa: S310
+    with urllib.request.urlopen(token_url, timeout=60) as response:  # noqa: S310  # nosec B310  # REGISTRY is a fixed https constant
         token = json.load(response)["token"]
     request = urllib.request.Request(
         f"{REGISTRY}/v2/{image}/manifests/{tag}",
@@ -168,7 +170,7 @@ def image_digest(image: str, tag: str) -> str:
             "User-Agent": "ha_app_music_assistant sync",
         },
     )
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310  # nosec B310  # REGISTRY is a fixed https constant
         digest = response.headers.get("Docker-Content-Digest", "")
     if not DIGEST.match(digest):
         raise RuntimeError(f"{image}:{tag} returned no usable digest ({digest!r})")
