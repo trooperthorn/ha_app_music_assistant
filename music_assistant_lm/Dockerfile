@@ -57,8 +57,14 @@ COPY rootfs/ /
 # exfatprogs: the read-only check (and the explicit repair task) for an exFAT
 # music drive; rsync: the backup task. Debian's versions move with the base
 # image, which is pinned by digest above.
+#
+# apt-get upgrade applies Debian's own security updates to the OS packages
+# inherited from the pinned server image, which is rebuilt less often than
+# Debian publishes fixes (2026-12-14: the image scan listed 397 fixable
+# Debian rows, libbrotli1 CVE-2026-111497 among them).
 # hadolint ignore=DL3008
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends exfatprogs rsync \
     && rm -rf /var/lib/apt/lists/* \
     && chmod 0755 /usr/local/bin/mass_with_drive.py
