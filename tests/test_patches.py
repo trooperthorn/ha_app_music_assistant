@@ -201,17 +201,22 @@ def test_sendspin_source_status_and_guarded_stop() -> None:
     assert "self._status_unsubscribe()" in patched
     assert "sendspin_source_status.py" in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match="Sendspin source status anchor found 0 times"):
-        source_status.apply("class SendspinSourceProvider: pass")
+        source_status.apply("class SendspinSources: pass")
+    # registered when the provider starts following its clients, released when it stops
+    start = patched.split("    def start(self) -> None:", 1)[1].split("    async def stop(self) -> None:", 1)[0]
+    assert '"sendspin_source/status"' in start
+    assert '"sendspin_source/stop"' in start
+    assert "required_scope=Scope.PLAYERS_CONTROL" in start
+    assert "self._stop_unsubscribe()" in patched
 
     tree = ast.parse(patched)
-    provider = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SendspinSourceProvider")
+    provider = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SendspinSources")
     method = next(node for node in provider.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "source_status")
     method_source = "\n".join(f"    {line}" for line in ast.unparse(method).splitlines())
     runtime = {
         "cast": cast,
         "time": time,
-        "CONF_TARGET_LATENCY": "latency",
-        "DEFAULT_TARGET_LATENCY_MS": 100,
+        "TARGET_LATENCY_MS": 500,
         "create_uri": lambda media_type, instance, item: f"{instance}://{media_type}/{item}",
         "MediaType": type("MediaType", (), {"AUDIO_SOURCE": "audio_source"}),
         "PlayerCommandFailed": RuntimeError,
@@ -235,16 +240,20 @@ def test_sendspin_source_status_and_guarded_stop() -> None:
     state = type("State", (), {"session": session, "signal": type("Signal", (), {"value": "present"})()})()
     instance = runtime["Provider"]()
     instance._clients = {"source-a": state}
-    instance._sendspin_provider = type("Sendspin", (), {"server_api": type("Server", (), {"connected_clients": [client]})()})()
+    instance.provider = type(
+        "Sendspin", (),
+        {"instance_id": "sendspin--1", "server_api": type("Server", (), {"connected_clients": [client]})()},
+    )()
     instance._get_source_role = lambda _: object()
-    instance.instance_id = "sendspin_source--1"
-    instance.config = type("Config", (), {"get_value": lambda self, _: 80})()
+    instance._unloading = False
     result = asyncio.run(instance.source_status())
     assert result["api_version"] == 1
-    assert result["target_latency_ms"] == 80
+    # the module's fixed target at 2.11.1; the fixture must still define it
+    assert result["target_latency_ms"] == 500
+    assert "\nTARGET_LATENCY_MS = 500\n" in original
     assert result["sources"][0]["signal"] == "present"
     assert result["sources"][0]["selected_player_id"] == "living-room"
-    assert result["sources"][0]["source_uri"] == "sendspin_source--1://audio_source/source-a"
+    assert result["sources"][0]["source_uri"] == "sendspin--1://audio_source/source-a"
     assert result["sources"][0]["playback_session_id"] == "session-1"
     assert result["sources"][0]["receiving_pcm"] is True
     assert 0 <= result["sources"][0]["last_pcm_age_ms"] < 1000
@@ -267,7 +276,7 @@ def test_sendspin_source_status_and_guarded_stop() -> None:
 
     stopper = runtime["StopProvider"]()
     stopper._clients = instance._clients
-    stopper.instance_id = instance.instance_id
+    stopper.provider = instance.provider
     stopper.mass = type("Mass", (), {
         "player_queues": type("Queues", (), {"_check_player_permission": lambda self, player: checks.append(player)})(),
         "players": type("Players", (), {"deselect_source": staticmethod(deselect_source)})(),
@@ -278,7 +287,7 @@ def test_sendspin_source_status_and_guarded_stop() -> None:
     asyncio.run(stopper.stop_source("source-a", "session-1"))
     assert checks == ["living-room"]
     assert stops == [("living-room", {
-        "provider_instance_id": "sendspin_source--1",
+        "provider_instance_id": "sendspin--1",
         "source_id": "source-a",
         "playback_session_id": "session-1",
     })]
@@ -463,8 +472,7 @@ def test_sendspin_discovery_status_is_read_only_and_admin_scoped() -> None:
 @requires_py314
 def test_sendspin_timing_reports_are_observed_not_inferred_from_config() -> None:
     original = SENDSPIN_PLAYER.read_text(encoding="utf-8")
-    # sendspin_opus_bitrate edits this file too; it rejoins this chain once its server half is ported to 2.11
-    patched = timing.apply(cast_delay.apply(original))
+    patched = timing.apply(cast_delay.apply(opus.apply(original, opus.EDITS[opus.PROVIDER])))
     assert timing.apply(patched) == patched
     assert "sendspin_timing_status.py" in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match="Sendspin timing anchor found 0 times"):
@@ -581,25 +589,26 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
 
     runtime = {"PlayerCommandFailed": PlayerCommandFailed}
     exec("from __future__ import annotations\nclass Bridge:\n" + method_source, runtime)  # noqa: S102
-    player = type("Player", (), {"extra_attributes": {}, "update_state": lambda self: seen.append("event")})()
+    def protocol():
+        return type("Protocol", (), {"extra_attributes": {}, "update_state": lambda self: seen.append("event")})()
+
+    # before the Cast protocol is attached to a player, the state is kept on the Cast protocol
+    cast_protocol = protocol()
+    cast_protocol.player = None
     bridge_instance = runtime["Bridge"]()
-    bridge_instance._bridge_client_id = "cast-id"
-    bridge_instance.mass = type(
-        "Mass",
-        (),
-        {
-            "players": type(
-                "Players",
-                (),
-                {
-                    "get_player": lambda self, _: player,
-                },
-            )()
-        },
-    )()
+    bridge_instance.cast_player = cast_protocol
+    bridge_instance._publish_cast_receiver_status("connecting")
+    assert cast_protocol.extra_attributes == {"sendspin_cast_state": "connecting"}
+    # once attached it goes to the player's device protocol, the only one whose
+    # extra attributes server 2.11 serves, even when that is not the Cast protocol
+    player = protocol()
+    cast_protocol.player = type("Owner", (), {"device_protocol": player})()
+    seen.clear()
     bridge_instance._publish_cast_receiver_status("connecting")
     bridge_instance._publish_cast_receiver_status("connecting")
+    assert seen == ["event"]
     bridge_instance._publish_cast_receiver_status("error", "launch_timeout")
+    assert player.extra_attributes["sendspin_cast_failure"] == "launch_timeout"
     bridge_instance._publish_cast_receiver_status("error", "private receiver diagnostic")
     assert player.extra_attributes == {
         "sendspin_cast_state": "error",
@@ -610,7 +619,10 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     bridge_instance._publish_cast_receiver_status("error", "device_unavailable")
     assert player.extra_attributes["sendspin_cast_failure"] == "device_unavailable"
     assert 'self._resolve_cast_app_ready(PlayerCommandFailed(f"{self.cast_player.display_name} is unavailable."))' in patched
-    assert 'PlayerCommandFailed(f"Timed out launching Sendspin on {self.cast_player.display_name}.")' in patched
+    # 2.11 resolves the waiting command on a launch timeout itself; the patch only adds the state
+    timeout_branch = patched.split("        except TimeoutError:\n", 1)[1].split("        except Exception as err:", 1)[0]
+    assert timeout_branch.count('self._publish_cast_receiver_status("error", "launch_timeout")') == 1
+    assert timeout_branch.count("self._resolve_cast_app_ready(") == 1
     assert 'self._resolve_cast_app_ready(PlayerCommandFailed(f"Failed to launch Sendspin on {self.cast_player.display_name}."))' in patched
     # the launch exception path and the receiver-refused path both publish launch_failed
     assert patched.count('self._publish_cast_receiver_status("error", "launch_failed")') == 2
@@ -625,7 +637,9 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
 
     failed: list[BaseException] = []
     bridge_instance.logger = BridgeLogger()
-    bridge_instance.cast_player = type("CastPlayer", (), {"available": False, "display_name": "Kitchen TV"})()
+    bridge_instance.cast_player = type(
+        "CastPlayer", (), {"available": False, "display_name": "Kitchen TV", "player": cast_protocol.player}
+    )()
     bridge_instance.ensure_cast_app_ready = lambda: None
     bridge_instance._resolve_cast_app_ready = failed.append
     bridge_instance._cast_app_connected = False
@@ -788,15 +802,22 @@ def test_steer_marks_queue_items_and_prefers_their_provider() -> None:
     assert "_play_source_provider" in names
     # the request's uri is read before it resolves to the library item
     assert loader.index("steer_uri, strict_provider = self._play_source_steer(item)") < loader.index(
-        "media_item = await self.mass.music.get_item_by_uri(steer_uri)"
+        "media_item = await self._resolve_play_media_entry(requested, playback_user)"
     )
+    # and a str request reaches the resolver without its local-only prefix
+    assert "                    if isinstance(requested, str):\n                        requested = steer_uri\n" in loader
+    # every item of the request is marked: the map is keyed by the resolved entries the queue is built from
+    assert "steered.update((id(x), steer_value) for x in resolved_items)" in loader
+    assert "if steer := steered.get(id(resolved)):" in loader
     assert 'queue_item.extra_attributes["preferred_provider"] = steer_provider' in loader
     assert 'queue_item.extra_attributes["strict_provider"] = steer_provider' in loader
-    # the streams side puts it ahead of the quality order, before the user's filter
-    assert "preferred_providers = [steer, *preferred_providers]" in audio
-    assert audio.index("preferred_providers = [steer, *preferred_providers]") < audio.index(
-        "candidates = self._get_streamdetail_candidates("
+    # the streams side pins the item's copy on that provider before the candidates are ranked
+    assert "pinned = steer_copies[0] if steer_copies else pinned" in audio
+    assert audio.index("pinned = steer_copies[0] if steer_copies else pinned") < audio.index(
+        "def streamdetail_candidates("
     )
+    # the pin is what ranks first in the pinned server; "preferred" is only a set of accounts
+    assert "pinned=pinned," in audio
     # strict applies to initial candidates, cached details, capacity retry candidates,
     # and disables on-demand cross-provider matching.
     assert "# strict plays may never reuse details from another provider" in audio
@@ -805,6 +826,93 @@ def test_steer_marks_queue_items_and_prefers_their_provider() -> None:
     assert "not strict_provider  # trooperthorn: play_source_steer" in audio
     assert "Local-only provider {strict_provider!r} cannot serve" in audio
     assert "or not cached_provider.available" in audio
+
+
+def test_steer_pins_the_copy_on_the_named_provider() -> None:
+    """The steer must rank first under the pinned server's own ordering, whatever the user's accounts."""
+    import textwrap
+    from dataclasses import dataclass, replace
+
+    # the block the patch adds after the policy is read, run as written
+    block = next(
+        replacement for anchor, replacement in steer.EDITS[steer.STREAMS_AUDIO]
+        if "steer_copies = sorted(" in replacement
+    )
+    block = textwrap.dedent(block.split("\n", 1)[1])
+
+    class StreamSourceMode(enum.Enum):
+        BEST_QUALITY = "best_quality"
+        BEST_QUALITY_PER_TRACK = "best_quality_per_track"
+        PREFER_LOCAL = "prefer_local"
+
+    @dataclass(frozen=True)
+    class Policy:
+        mode: StreamSourceMode = StreamSourceMode.BEST_QUALITY
+        upgrade_below: int | None = None
+
+    def mapping(instance: str, item_id: str, available: bool = True):
+        return SimpleNamespace(
+            provider_instance=instance, provider_domain=instance.split("--")[0], item_id=item_id,
+            available=available, audio_format=None, quality=0,
+        )
+
+    disk = mapping("filesystem_local--one", "Music/b.flac")
+    disk_other = mapping("filesystem_local--one", "Music/a.flac")
+    gone = mapping("filesystem_local--one", "Music/0.flac", available=False)
+    spotify = mapping("spotify--one", "abc")
+
+    def run(extra: dict, strict: str | None, policy: Policy, native_pin=None):
+        scope = {
+            "strict_provider": strict,
+            "queue_item": SimpleNamespace(extra_attributes=extra),
+            "media_item": SimpleNamespace(provider_mappings=[spotify, disk, disk_other, gone]),
+            "pinned": native_pin,
+            "policy": policy,
+            "replace": replace,
+            "StreamSourceMode": StreamSourceMode,
+        }
+        exec(block, scope)  # noqa: S102 - the patch's own replacement text
+        return scope["pinned"], scope["policy"]
+
+    per_track = Policy(StreamSourceMode.BEST_QUALITY_PER_TRACK, upgrade_below=3)
+    # no steer: the server's own pin and policy are left alone
+    assert run({}, None, per_track, ("spotify--one", "abc")) == (("spotify--one", "abc"), per_track)
+    # a steer pins an available copy on that provider, the same one at every selection,
+    # and holds it against per-track ranking and quality upgrades
+    pinned, policy = run({"preferred_provider": "filesystem_local--one"}, None, per_track, ("spotify--one", "abc"))
+    assert pinned == ("filesystem_local--one", "Music/a.flac")
+    assert policy == Policy(StreamSourceMode.BEST_QUALITY, None)
+    # a steer the item has no copy for changes nothing: the others serve it
+    assert run({"preferred_provider": "tidal--one"}, None, per_track) == (None, per_track)
+    # a strict steer may name the domain, and never leaves an upgrade search on
+    pinned, policy = run({"strict_provider": "filesystem_local"}, "filesystem_local", per_track)
+    assert pinned == ("filesystem_local--one", "Music/a.flac")
+    assert run({}, "tidal", per_track)[1].upgrade_below is None
+
+    # the pinned server's ranking key: the pin outranks local preference, the user's accounts and quality
+    tree = ast.parse((ROOT / "tests" / "fixtures" / "stream_sources_2_11_1.py").read_text(encoding="utf-8"))
+    sort_key = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_sort_key")
+    for argument in sort_key.args.args:
+        argument.annotation = None
+    sort_key.returns = None
+    scope = {"StreamSourceMode": StreamSourceMode, "quality_tier": lambda audio_format: 0}
+    exec(ast.unparse(sort_key), scope)  # noqa: S102 - one pure function of the pinned server
+    key = scope["_sort_key"]
+    policy = Policy(StreamSourceMode.PREFER_LOCAL)
+    owned = ["spotify--one"]
+    spotify.quality = 10
+    pin = ("filesystem_local--one", "Music/a.flac")
+    ranked = sorted(
+        [("spotify--one", spotify, True), ("filesystem_local--one", disk, False), ("filesystem_local--one", disk_other, False)],
+        key=lambda c: key(c[0], c[1], c[2], pin, owned, policy),
+    )
+    assert ranked[0][1] is disk_other
+    # without the pin the user's own streaming account wins once local is not preferred: the case the steer exists for
+    unpinned = sorted(
+        [("spotify--one", spotify, True), ("filesystem_local--one", disk_other, False)],
+        key=lambda c: key(c[0], c[1], c[2], None, owned, Policy()),
+    )
+    assert unpinned[0][1] is spotify
 
 
 @requires_py314
@@ -843,6 +951,9 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
                 raise ProviderStreamLimitError()
             return object()
 
+    async def playback_sources(mass, queue_item):
+        return SimpleNamespace(allowed=None, preferred=[], usable=None)
+
     namespace = {
         "asyncio": asyncio,
         "AudioError": AudioError,
@@ -851,6 +962,13 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
         "ProviderStreamLimitError": ProviderStreamLimitError,
         "Track": Track,
         "partial": __import__("functools").partial,
+        "playback_sources": playback_sources,
+        "ResourceTemporarilyUnavailable": type("ResourceTemporarilyUnavailable", (Exception,), {}),
+        "RetriesExhausted": type("RetriesExhausted", (Exception,), {}),
+        "AudioNotWanted": type("AudioNotWanted", (Exception,), {}),
+        "ProviderPlayingElsewhereError": type("ProviderPlayingElsewhereError", (ProviderStreamLimitError,), {}),
+        "MusicProvider": type("MusicProvider", (), {}),
+        "STREAM_SLOT_MATCH_TIMEOUT": 1,
     }
     exec(source, namespace)  # noqa: S102
     ctl = namespace["Controller"]()
@@ -868,15 +986,30 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
         player_queues=SimpleNamespace(
             queue_data_or_none=lambda queue_id: None,
             track_fully_buffered=lambda queue_id, queue_item_id: None,
+            release_unneeded_audio=lambda queue_id: None,
+            has_stream_slot_to_take_over=lambda provider, queue_id: False,
+            refuse_held_stream_slot=lambda provider, queue_id: None,
+            register_audio_buffer=lambda *args: None,
+            wants_audio=lambda *args: True,
         ),
     )
-    ctl._get_mapping_providers = lambda mapping: (local,)
-    ctl._has_alternative_match_providers = lambda item: False
+    ctl._source_selection = SimpleNamespace(
+        get_stream_providers=lambda mapping, usable: (local,),
+        has_alternative_match_providers=lambda item, allowed: False,
+    )
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    ctl._release_unneeded_sources = nothing
+    ctl._refuse_source_playing_elsewhere = nothing
+    ctl._may_release_audio = lambda *args: True
+    ctl._stream_slot_undecided = lambda *args: False
 
     def details(provider):
         return SimpleNamespace(
             provider=provider, seek_position=0, fade_in=False,
-            prefer_album_loudness=False, queue_session_id=None,
+            prefer_album_loudness=False, queue_session_id=None, buffer=None,
         )
 
     async def get_stream_details(*args, **kwargs):
@@ -891,14 +1024,14 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
         ]),
         queue_id="queue", queue_item_id="queue-item", name="Song",
     )
-    asyncio.run(ctl._get_audio_buffer(item, 0, "test", 0, True))
+    asyncio.run(ctl._get_audio_buffer(item, 0, "test", 0, True, False, None, None))
     assert AudioBuffer.calls == [local.instance_id]
     assert item.streamdetails.provider == local.instance_id
 
     # A saturated local source may be retried, but cannot trigger a Spotify match.
     AudioBuffer.calls.clear()
     AudioBuffer.fail_once = True
-    asyncio.run(ctl._get_audio_buffer(item, 0, "capacity retry", 1, True))
+    asyncio.run(ctl._get_audio_buffer(item, 0, "capacity retry", 1, True, False, None, None))
     assert AudioBuffer.calls == [local.instance_id, local.instance_id]
 
 
@@ -1004,6 +1137,8 @@ def test_opus_bitrate_reaches_the_encoder_and_the_config() -> None:
     assert "transform_options=(" in role
     # the provider exposes and applies the setting on every config update
     assert "key=CONF_SENDSPIN_OPUS_BITRATE" in provider
+    assert provider.index("entries.append(quality_entry)") < provider.index("key=CONF_SENDSPIN_OPUS_BITRATE")
+    compile(provider, "player.py", "exec")
     assert provider.index("self._apply_opus_bitrate()") < provider.index("await self._apply_preferred_format()")
 
 

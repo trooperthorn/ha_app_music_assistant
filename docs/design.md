@@ -76,10 +76,12 @@ Anchor patches:
   switches receiver and amplifier zones to the Chromecast feed input with it.
 - `play_source_steer.py`: a play request whose uri names a provider instance
   (`filesystem_local--xyz://track/...`) marks the queue items it produces with
-  `extra_attributes.preferred_provider`, and stream resolution tries that
-  provider before the quality order (the same way the playback user's
-  provider filter already is), falling back to the others when it cannot
-  serve the item. Without it every uri resolves to the library item and the
+  `extra_attributes.preferred_provider`, and stream resolution pins the
+  item's copy on that provider (the mechanism server 2.11 uses for the copy a
+  listing had for an item, which ranks ahead of local preference, the user's
+  own accounts and quality), falling back to the others when it cannot serve
+  the item. The pin holds against per-track quality ranking and quality
+  upgrades, as the server's own pin does for an audiobook. Without it every uri resolves to the library item and the
   stream comes from the best-quality provider, so a track that is on Spotify
   and on disk streams from Spotify even from the Filesystem listing. The
   fork frontend's library manager sends such uris for a listing narrowed to
@@ -103,7 +105,8 @@ Anchor patches:
   applies the setting next to the preferred format. The fork frontend's
   web player uses it as the lower rungs of its adaptive mode and from the
   phone layout's menu. Its fixtures are pinned to the aiosendspin release
-  the server pins (11.0.0 for 2.10.15).
+  the server pins (14.0.0 for 2.11.1). From 2.11 the setting sits next to
+  the playback quality entry, which replaced the preferred format entries.
 - `sendspin_availability.py`: makes a Sendspin player's availability follow
   its client. aiosendspin emits a client-level availability event when a
   client becomes occupied (for example by a solo stopped group), but it does
@@ -120,9 +123,10 @@ Anchor patches:
   role does not advertise the generic delay command, hiding the setting while
   idle. Other bridges retain capability-gated delay controls.
 - `sendspin_cast_status.py`: publishes bounded Cast receiver state transitions
-  (`connecting`, `connected`, `playing`, `stopped`, `error`, `disconnected`) on
-  its derived Sendspin player's `extra_attributes.sendspin_cast_state` for
-  HTTP/ingress clients. On failure it adds a bounded
+  (`connecting`, `connected`, `playing`, `stopped`, `error`, `disconnected`) as
+  the player's `extra_attributes.sendspin_cast_state` for HTTP/ingress
+  clients. From 2.11 a player serves the extra attributes of its device
+  protocol only, so the state is written there, not on the Sendspin bridge. On failure it adds a bounded
   `sendspin_cast_failure` code (`device_unavailable`, `launch_timeout`,
   `launch_failed`, `receiver_error`, or `audio_unsupported`) and resolves the
   pending play request promptly. It suppresses duplicate events and does not
@@ -148,14 +152,18 @@ Anchor patches:
   authenticated session.
 - `sendspin_source_status.py`: adds an admin-scoped, read-only status command
   for connected source clients, reported signal, selected destination, PCM
-  activity, and the configured latency target. Its `api_version: 1` gates the
+  activity, and the latency target (a fixed 500 ms from 2.11, where the source
+  role moved into the Sendspin provider and lost its setting; the command
+  names keep their `sendspin_source/` prefix). Its `api_version: 1` gates the
   frontend source controls during frontend-first releases. It does not claim an acoustic
   end-to-end latency measurement.
 - `artist_bio_provenance.py`: records which provider supplied an artist's
   selected biography (`description_source`) and when Music Assistant observed
   it (`description_observed_at`), because the pinned metadata merge otherwise
   discards that. It edits the metadata model, the metadata enrichment
-  controller and the artists controller; a biography edited by hand in the
+  controller and the artists controller. From 2.11 the server ranks whole
+  metadata sources, so each artist source is stamped with its provider before
+  ranking and the winner's stamp is stored; a biography edited by hand in the
   library is marked `manual` and kept across later provider refreshes.
   Biographies stored before the patch stay unattributed until the next
   metadata refresh. The timestamp is when the text was observed, not when the

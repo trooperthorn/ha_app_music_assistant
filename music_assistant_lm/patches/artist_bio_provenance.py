@@ -65,79 +65,90 @@ def apply(source: str, module: str) -> str:
             module,
         )
     elif module == ENRICHMENT:
+        # 2.11 ranks whole metadata sources and picks the bio in _apply_fresh_values,
+        # which no longer knows the provider. Each artist source is therefore stamped
+        # with its provider before it is ranked; albums and tracks are left unstamped
+        # and so stay unattributed.
         source = _replace_once(
             source,
-            "        prev_description_language = artist.metadata.description_language\n"
-            "        description_candidates: list[tuple[str | None, str]] = []",
-            "        prev_description_language = artist.metadata.description_language\n"
-            "        prev_description_source = artist.metadata.description_source\n"
-            "        prev_description_observed_at = artist.metadata.description_observed_at\n"
-            "        description_candidates: list[tuple[str | None, str, str]] = []  " + MARKER,
+            "                    sources.append((_music_source_rank(prov), prov_item.metadata))\n"
+            "                merge_metadata(artist.metadata, _without_description(prov_item.metadata))\n",
+            "                    sources.append(  " + MARKER + "\n"
+            "                        (\n"
+            "                            _music_source_rank(prov),\n"
+            "                            replace(prov_item.metadata, description_source=prov.instance_id),\n"
+            "                        )\n"
+            "                    )\n"
+            "                merge_metadata(artist.metadata, _without_description(prov_item.metadata))\n",
             module,
         )
         source = _replace_once(
             source,
-            "(prov_item.metadata.description_language, prov_item.metadata.description)\n",
-            "(prov_item.metadata.description_language, prov_item.metadata.description, prov.instance_id)\n",
+            "                sources.append((_metadata_source_rank(provider), metadata))\n"
+            "                merge_metadata(artist.metadata, _without_description(metadata))\n",
+            "                sources.append(\n"
+            "                    (\n"
+            "                        _metadata_source_rank(provider),\n"
+            "                        replace(metadata, description_source=provider.instance_id),\n"
+            "                    )\n"
+            "                )\n"
+            "                merge_metadata(artist.metadata, _without_description(metadata))\n",
+            module,
+        )
+        # a biography edited by hand in the library is never replaced by a refresh
+        source = _replace_once(
+            source,
+            "        if winner is not None and (\n            replace_stored\n",
+            '        if winner is not None and metadata.description_source != "manual" and (\n'
+            "            replace_stored\n",
             module,
         )
         source = _replace_once(
             source,
-            "(metadata.description_language, metadata.description)\n",
-            "(metadata.description_language, metadata.description, provider.instance_id)\n",
-            module,
-        )
-        source = _replace_once(
-            source,
-            "        artist.metadata.description, artist.metadata.description_language = (\n"
-            "            self._select_description(\n"
-            "                description_candidates, prev_description, prev_description_language\n"
+            "            metadata.description, metadata.description_language = description, language\n",
+            "            metadata.description, metadata.description_language = description, language\n"
+            "            bio_source = next(\n"
+            "                (\n"
+            "                    item.description_source\n"
+            "                    for rank, item in sources\n"
+            "                    if rank == winner and item.description == description\n"
+            "                ),\n"
+            "                None,\n"
             "            )\n"
-            "        )\n",
-            "        (artist.metadata.description, artist.metadata.description_language,\n"
-            "         artist.metadata.description_source, observed) = self._select_description(\n"
-            "            description_candidates, prev_description, prev_description_language,\n"
-            "            prev_description_source,\n"
-            "        )\n"
-            "        artist.metadata.description_observed_at = (\n"
-            "            int(time()) if observed else prev_description_observed_at\n"
-            "        )\n",
+            "            if bio_source is not None:\n"
+            "                # a library update only fills gaps, so both are written explicitly\n"
+            "                metadata.description_source = bio_source\n"
+            "                metadata.description_observed_at = int(time())\n"
+            "                replacements |= {\n"
+            '                    "description_source": bio_source,\n'
+            '                    "description_observed_at": metadata.description_observed_at,\n'
+            "                }\n",
             module,
         )
-        start = source.index("    def _select_description(\n")
-        end = source.index("    async def _update_album_metadata(", start)
-        old_method = source[start:end]
-        if (
-            "candidates: Sequence[tuple[str | None, str]]" not in old_method
-            or "return prev_description, prev_description_language" not in old_method
-        ):
-            raise SystemExit("Artist bio selector anchor changed")
-        new_method = '''    def _select_description(
-        self,
-        candidates: Sequence[tuple[str | None, str, str]],
-        prev_description: str | None,
-        prev_description_language: str | None,
-        prev_description_source: str | None,
-    ) -> tuple[str | None, str | None, str | None, bool]:
-        """Choose the bio and retain provenance if a stored bio wins."""
-        if prev_description_source == "manual" and prev_description is not None:
-            return prev_description, prev_description_language, "manual", False
-        pref = self.preferred_language
-        for lang, text, source in candidates:
-            if lang == pref:
-                return text, lang, source, True
-        if prev_description is not None and prev_description_language == pref:
-            return prev_description, prev_description_language, prev_description_source, False
-        for lang, text, source in candidates:
-            if lang == "en":
-                return text, lang, source, True
-        if candidates:
-            lang, text, source = candidates[0]
-            return text, lang, source, True
-        return prev_description, prev_description_language, prev_description_source, False
-
-'''
-        source = source[:start] + new_method + source[end:]
+        source = _replace_once(
+            source,
+            '            {"links": None, "description": None, "description_language": None},\n',
+            "            {\n"
+            '                "links": None,\n'
+            '                "description": None,\n'
+            '                "description_language": None,\n'
+            '                "description_source": None,\n'
+            '                "description_observed_at": None,\n'
+            "            },\n",
+            module,
+        )
+        source = _replace_once(
+            source,
+            "    return replace(metadata, description=None, description_language=None)\n",
+            "    return replace(\n"
+            "        metadata,\n"
+            "        description=None,\n"
+            "        description_language=None,\n"
+            "        description_source=None,\n"
+            "        description_observed_at=None,\n"
+            "    )\n",
+            module,
+        )
     else:
         source = _replace_once(
             source,
@@ -147,12 +158,18 @@ def apply(source: str, module: str) -> str:
         )
         source = _replace_once(
             source,
-            "            metadata = metadata_for_update(cur_item.metadata, update.metadata, overwrite)\n",
-            "            metadata = metadata_for_update(cur_item.metadata, update.metadata, overwrite)\n"
+            "                cur_item.provider_mappings,\n"
+            "                update.provider_mappings,\n"
+            "            )\n"
+            "        cur_item.external_ids.update(update.external_ids)\n",
+            "                cur_item.provider_mappings,\n"
+            "                update.provider_mappings,\n"
+            "            )\n"
             "            if overwrite and update.metadata.description != cur_item.metadata.description:\n"
             "                # An explicit library edit owns its biography across metadata refreshes.\n"
             "                metadata.description_source = (\"manual\" if metadata.description else None)\n"
-            "                metadata.description_observed_at = int(time()) if metadata.description else None\n",
+            "                metadata.description_observed_at = int(time()) if metadata.description else None\n"
+            "        cur_item.external_ids.update(update.external_ids)\n",
             module,
         )
     compile(source, module, "exec")

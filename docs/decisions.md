@@ -46,14 +46,46 @@ music drive and runs `rsync` over it, so the two are now appended through
 frontend as a release wheel URL, not `==`, which the sync script's pattern
 did not match, so the recorded value had silently stayed at 2.17.297.
 
-Not done, each failing its tests until ported: `sendspin_cast_status`,
-`sendspin_source_status`, `play_source_steer`, `artist_bio_provenance`, the
-server half of `sendspin_opus_bitrate`, and Library Enrichment's Spotify
-adapter (`SUPPORTED_SERVER` stays 2.10.15 until then). In 2.11 a player's
-`extra_attributes` come from its device protocol only, so attributes a patch
-sets on a Sendspin bridge (timing, Cast state) no longer reach the API for a
-player whose device protocol is something else; `sendspin_timing_status`
-applies but is affected, and the Cast status redesign has to solve it.
+Stage 2, the same day, ported the five patches stage 1 left failing:
+
+- `sendspin_opus_bitrate`: the server half anchors on the playback quality
+  entry, which replaced the preferred format and sample rate entries. The
+  bitrate entry is hidden for a bridge, as the quality entry is.
+- `artist_bio_provenance`: 2.11 ranks whole metadata sources in
+  `_apply_fresh_values`, which does not know the provider. Each artist source
+  is stamped with `description_source` before it is ranked, the winner's
+  stamp and the observation time are written with the description, and a
+  `manual` biography is skipped by the selection. The method is shared with
+  albums and tracks; their sources are not stamped, so nothing is attributed.
+- `sendspin_cast_status`: 2.11 serves a player's `extra_attributes` from its
+  device protocol only, so the state is written to the device protocol of
+  the player the Cast protocol is attached to (the Cast protocol itself until
+  it is attached). 2.11 already fails the waiting command on a launch
+  timeout; the patch only adds the state there.
+- `sendspin_source_status`: the commands register from `SendspinSources`,
+  keep their `sendspin_source/` names, and report the fixed
+  `TARGET_LATENCY_MS`. Source URIs carry the Sendspin provider's instance.
+- `play_source_steer`: prepending the steer to `preferred_providers` would
+  do nothing in 2.11, where "preferred" is the set of the user's own
+  accounts and a pinned copy ranks first. The steer becomes that pin. Like
+  the server's audiobook pin it switches off quality upgrades and per-track
+  ranking for the item. A strict request is filtered to its provider and
+  fails before the server searches other providers. A test runs the server's
+  own `_sort_key` to hold the ranking assumption.
+
+Still open:
+
+- Library Enrichment: `SUPPORTED_SERVER` stays 2.10.15, so the provider
+  refuses to load on 2.11.1 and the workflow's version assertion fails. Its
+  Spotify adapter binds each request to a checked token through
+  `_get_auth_info`, which 2.11 removed; that needs its own review.
+- `sendspin_timing_status` still writes to the Sendspin protocol's
+  `extra_attributes`, which the API serves only when Sendspin is the
+  player's device protocol. Timing of a Cast bridge is no longer visible.
+- Whether builtin M3U playlists still surface `#EXTPROV:local_only||...` as
+  a provider mapping in 2.11.1 was not checked.
+- Nothing here has run on a server; the fork frontend is built on an older
+  upstream than the 2.17.405.post1 this server expects.
 
 ## Server 2.10.15: a rename of the 2.10.14 move, no anchor changes (2026-12-06)
 

@@ -16,8 +16,8 @@ MODULE = "music_assistant.providers.chromecast.sendspin_bridge"
 
 EDITS: list[tuple[str, str]] = [
     (
-        "        on_cast_synced: Callable[[], None] | None = None,\n    ) -> None:\n",
-        "        on_cast_synced: Callable[[], None] | None = None,\n"
+        "        on_cast_identity: Callable[[str, str], None] | None = None,\n    ) -> None:\n",
+        "        on_cast_identity: Callable[[str, str], None] | None = None,\n"
         "        on_cast_status: Callable[[str], None] | None = None,\n"
         "    ) -> None:\n",
     ),
@@ -34,8 +34,8 @@ EDITS: list[tuple[str, str]] = [
         '        if state == "error":\n',
     ),
     (
-        "            on_cast_synced=self._on_cast_synced,\n        )\n",
-        "            on_cast_synced=self._on_cast_synced,\n            on_cast_status=self._on_cast_receiver_status,\n        )\n",
+        "            on_cast_identity=self._on_cast_identity,\n        )\n",
+        "            on_cast_identity=self._on_cast_identity,\n            on_cast_status=self._on_cast_receiver_status,\n        )\n",
     ),
     (
         "        # Recorded on the Cast player, not on the bridge: the re-evaluation below takes\n",
@@ -50,9 +50,10 @@ EDITS: list[tuple[str, str]] = [
         "\n"
         "    def _publish_cast_receiver_status(self, state: str, reason: str | None = None) -> None:\n"
         '        """Send one state transition through the normal player event stream."""\n'
-        "        player = self.mass.players.get_player(self._bridge_client_id)\n"
-        "        if player is None:\n"
-        "            return\n"
+        "        # From 2.11 a player's extra attributes are those of its device protocol, so the\n"
+        "        # state goes there; before the Cast protocol is attached it is kept on that.\n"
+        "        owner = self.cast_player.player\n"
+        "        player = (owner.device_protocol if owner is not None else None) or self.cast_player\n"
         '        if state == "error":\n'
         "            reason = reason if reason in (\n"
         '                "device_unavailable", "launch_timeout", "launch_failed",\n'
@@ -109,21 +110,19 @@ EDITS: list[tuple[str, str]] = [
         "                # Bubbles up to the frontend toast via play_media / set_members awaiting\n"
         "                # this future.\n",
     ),
+    # 2.11 fails the waiting command itself when the launch times out; only the state is added
     (
-        '        except TimeoutError:\n            self.logger.warning(\n                "Timed out launching Sendspin Cast App on %s",\n',
+        "        except TimeoutError:\n"
+        "            # a receiver whose Cast firmware is too old to run the app may never answer\n",
         "        except TimeoutError:\n"
         '            self._publish_cast_receiver_status("error", "launch_timeout")\n'
-        "            self._resolve_cast_app_ready(\n"
-        '                PlayerCommandFailed(f"Timed out launching Sendspin on {self.cast_player.display_name}.")\n'
-        "            )\n"
-        "            self.logger.warning(\n"
-        '                "Timed out launching Sendspin Cast App on %s",\n',
+        "            # a receiver whose Cast firmware is too old to run the app may never answer\n",
     ),
     (
-        "        except Exception as err:\n"
+        "        except Exception as err:  # noqa: BLE001 - library code, a failed launch is only logged\n"
         "            self.logger.error(\n"
         '                "Failed to launch Sendspin Cast App on %s: %s",\n',
-        "        except Exception as err:\n"
+        "        except Exception as err:  # noqa: BLE001 - library code, a failed launch is only logged\n"
         '            self._publish_cast_receiver_status("error", "launch_failed")\n'
         '            self._resolve_cast_app_ready(PlayerCommandFailed(f"Failed to launch Sendspin on {self.cast_player.display_name}."))\n'
         "            self.logger.error(\n"
