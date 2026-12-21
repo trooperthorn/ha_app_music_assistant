@@ -96,6 +96,7 @@ RUN set -eu \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_non_audio_clients.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_source_status.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/artist_bio_provenance.py \
+    && "$VIRTUAL_ENV/bin/python" /tmp/patches/library_last_played.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/playlist_bridge.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/folder_browser.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/library_trash.py \

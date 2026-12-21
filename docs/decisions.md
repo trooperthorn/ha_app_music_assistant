@@ -157,6 +157,12 @@ the patched modules imported there.
 - `folder_browser` offered `/share` and `/music`, which the 2.11 setup of a
   Local files source refuses. It now lists the server's storage locations.
 
+One patch is new, `library_last_played`, for the library manager's Last
+played column. The models are edited rather than the listings: the row
+already holds the value and is turned into the model by field name, so the
+field alone is enough. It can go once upstream sends the time for more than
+tracks; a test on the pinned model says so.
+
 Still open:
 
 - Library Enrichment has not captured from a live Spotify account on 2.11.1.

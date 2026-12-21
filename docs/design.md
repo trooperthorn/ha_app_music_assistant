@@ -47,7 +47,7 @@ installed server in place while the image builds, one script per change,
 each documenting what it changes and why. The Dockerfile runs every script
 after the frontend wheel is installed.
 
-Today there are fifteen: eleven anchor patches that rewrite exact lines in an
+Today there are sixteen: twelve anchor patches that rewrite exact lines in an
 already-installed file, and four plugin providers that add a self-contained
 new provider directory instead (see `docs/extension-points.md` for the
 distinction). The two shapes fail differently, which is why they are listed
@@ -175,6 +175,12 @@ Anchor patches:
   Biographies stored before the patch stay unattributed until the next
   metadata refresh. The timestamp is when the text was observed, not when the
   provider wrote it.
+- `library_last_played.py`: adds a `last_played` field to the album, artist
+  and playlist models. The server stores that time for every library item and
+  sorts by it, but only the track model has the field, so the fork frontend's
+  Last played column stayed empty for the others. It is the time of the last
+  play by anyone in the home, as it is for a track. Full rows carry it; a
+  listing's short rows say 0, as they do for a track.
 
 Plugin providers:
 
