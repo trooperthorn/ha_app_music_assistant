@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-21
+
+- Fork frontend v2026.12.06.1 -> v2026.12.21.2, now built on the upstream 2.17.405.post1 this server expects
+
 ## 2026-12-20
 
 - Music Assistant server 2.10.15 -> 2.11.1

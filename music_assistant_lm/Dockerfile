@@ -30,9 +30,9 @@ FROM ghcr.io/music-assistant/server:${SERVER_VERSION}@${SERVER_DIGEST}
 
 # release tag on trooperthorn/HA_int_MA-UI, the wheel it carries and its
 # sha256; empty FRONTEND_WHEEL keeps the upstream frontend (bootstrap only)
-ARG FRONTEND_RELEASE="v2026.12.06.1"
-ARG FRONTEND_WHEEL="music_assistant_frontend-2026.12.6.1-py3-none-any.whl"
-ARG FRONTEND_SHA256="c06a7ce20266901ac7beb408b3bc39e4929ba159e39f6df5772b48dcb39dd1b8"
+ARG FRONTEND_RELEASE="v2026.12.21.2"
+ARG FRONTEND_WHEEL="music_assistant_frontend-2026.12.21.2-py3-none-any.whl"
+ARG FRONTEND_SHA256="72c749709b94b067032a0af4f0d2b84defc7f1da3a22d840f791b7aed30443df"
 
 # The frontend version this server release pins for itself. The fork wheel is
 # installed over that package with --no-deps, so the server's own expectation

@@ -169,9 +169,10 @@ Still open:
 - The startup repair rewrites bare entries, so a playback playlist it has
   touched no longer matches the digest the plugin stored, and applying again
   asks to reconcile it. That is as before and applies to every policy.
-- Nothing here has run on a live server. The app still pins fork frontend
-  v2026.12.06.1, built on an older upstream than the 2.17.405.post1 this
-  server expects; its successor is a separate pull request on the fork.
+- Nothing here has run on a live server.
+
+The app pins fork frontend v2026.12.21.2, the first release built on the
+2.17.405.post1 this server expects.
 
 ## Server 2.10.15: a rename of the 2.10.14 move, no anchor changes (2026-12-06)
 
