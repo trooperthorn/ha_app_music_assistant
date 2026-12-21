@@ -9,11 +9,14 @@ audio formats based on their capabilities and current conditions.
 
 from __future__ import annotations
 
+import re
 import struct
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from .base import SendspinConfig, SendspinModel, split_enum_values
+from aiosendspin.util import FRIENDLY_NAME_MAX_BYTES
+
+from .base import SendspinConfig, SendspinModel, is_unknown_enum_value, split_enum_values
 from .types import AudioCodec, BinaryMessageType, PlayerCommand
 
 # DEPRECATED(spec-pr-164): remove in aiosendspin <version>
@@ -33,6 +36,10 @@ def _rewrite_legacy_delay_key(d: dict[str, Any]) -> dict[str, Any]:
         normalized["output_delay_ms"] = value
     return normalized
 
+
+_MULTICHANNEL_GROUP_ID_RE = re.compile(r"[A-Za-z0-9_-]{43}")
+_MULTICHANNEL_GROUP_MAX_SPEAKERS = 8
+_CHANNEL_MAX_BYTES = 32
 
 # Audio chunk header (big-endian): message_type(1) + timestamp_us(8) + send_ahead(4) = 13 bytes
 PLAYER_AUDIO_HEADER_FORMAT = ">BqI"
@@ -125,6 +132,12 @@ class SupportedAudioFormat(SendspinModel):
         )
 
 
+def _has_unknown_codec(raw_format: Any) -> bool:
+    return isinstance(raw_format, dict) and is_unknown_enum_value(
+        raw_format.get("codec"), AudioCodec
+    )
+
+
 @dataclass
 class ClientHelloPlayerSupport(SendspinModel):
     """Player support configuration - only if player role is set."""
@@ -140,13 +153,28 @@ class ClientHelloPlayerSupport(SendspinModel):
     Not part of the current wire schema: players declare commands in the
     client/state player object. Tolerated on input only; never sent.
     """
+    ignored_codecs: list[str] | None = None
+    """Codecs of `supported_formats` entries this implementation does not recognize, dropped
+    during parse and recorded. Not part of the wire schema (omitted when None)."""
+
+    @classmethod
+    def __pre_deserialize__(cls, d: dict[str, Any]) -> dict[str, Any]:
+        """Drop and record the supported formats whose codec this implementation lacks."""
+        normalized = dict(d)
+        formats = d.get("supported_formats")
+        ignored: list[str] = []
+        if isinstance(formats, list):
+            ignored = [f["codec"] for f in formats if _has_unknown_codec(f)]
+            normalized["supported_formats"] = [f for f in formats if not _has_unknown_codec(f)]
+        normalized["ignored_codecs"] = ignored or None
+        return super().__pre_deserialize__(normalized)
 
     def __post_init__(self) -> None:
         """Validate field values."""
         if self.buffer_capacity <= 0:
             raise ValueError(f"buffer_capacity must be positive, got {self.buffer_capacity}")
 
-        if not self.supported_formats:
+        if not self.supported_formats and not self.ignored_codecs:
             raise ValueError("supported_formats cannot be empty")
 
         valid_hello_commands = {PlayerCommand.VOLUME, PlayerCommand.MUTE}
@@ -159,6 +187,45 @@ class ClientHelloPlayerSupport(SendspinModel):
         """Config for parsing json messages."""
 
         omit_none = True
+
+
+@dataclass
+class MultichannelSpeaker(SendspinModel):
+    """One speaker a player drives in a multichannel group."""
+
+    channel: str
+    """Channel the speaker plays: a `SpeakerChannel`, or a name a newer spec adds."""
+
+
+@dataclass
+class MultichannelGroup(SendspinModel):
+    """A multichannel group as stored on a player."""
+
+    id: str
+    """Identifier shared by the members: 32 bytes from a CSPRNG in base64url without
+    padding, such as `secrets.token_urlsafe(32)` gives."""
+    speakers: list[MultichannelSpeaker]
+    """The speakers the player drives, 1-8, in the order of the channels in its stream."""
+    name: str | None = None
+    """Friendly name of the multichannel group, at most 64 bytes in UTF-8."""
+
+    class Config(SendspinConfig):
+        """Config for parsing json messages."""
+
+        omit_none = True
+
+
+def multichannel_group_violation(group: MultichannelGroup) -> str | None:
+    """Return how `group` breaks the spec's limits, or None when it keeps to them."""
+    if not _MULTICHANNEL_GROUP_ID_RE.fullmatch(group.id):
+        return "id is not 43 base64url characters"
+    if group.name is not None and len(group.name.encode()) > FRIENDLY_NAME_MAX_BYTES:
+        return f"name is over {FRIENDLY_NAME_MAX_BYTES} bytes"
+    if not 1 <= len(group.speakers) <= _MULTICHANNEL_GROUP_MAX_SPEAKERS:
+        return f"has {len(group.speakers)} speakers, not 1-{_MULTICHANNEL_GROUP_MAX_SPEAKERS}"
+    if any(len(speaker.channel.encode()) > _CHANNEL_MAX_BYTES for speaker in group.speakers):
+        return f"has a channel over {_CHANNEL_MAX_BYTES} bytes"
+    return None
 
 
 # Client -> Server: client/state player object
@@ -199,7 +266,8 @@ class PlayerStatePayload(SendspinModel):
     decode/playback timing variance. Excludes output_delay_ms.
     """
     supported_commands: list[PlayerCommand] | None = None
-    """Commands the server may send, subset of: 'volume', 'mute', 'set_output_delay'.
+    """Commands the server may send, subset of: 'volume', 'mute', 'set_output_delay',
+    'set_multichannel_group'.
 
     Required in every player object and empty when the player accepts no commands.
     DEPRECATED(spec-pr-175): omitted in incremental updates means unchanged.
@@ -215,13 +283,16 @@ class PlayerStatePayload(SendspinModel):
     """
     ignored_commands: list[str] | None = None
     """Supported commands this implementation does not recognize, dropped during parse
-    and recorded for the role to flag. Not part of the wire schema (omitted when None)."""
+    and recorded. Not part of the wire schema (omitted when None)."""
+    multichannel_group: MultichannelGroup | None = None
+    """Multichannel group the player is a member of, None when it is a member of none."""
 
     @classmethod
     def __pre_deserialize__(cls, d: dict[str, Any]) -> dict[str, Any]:
         """Accept the pre-rename `static_delay_ms` spelling, recording that it was used.
 
-        Supported commands this implementation does not recognize are dropped and recorded.
+        Supported commands this implementation does not recognize are dropped and recorded,
+        and a `format` with a codec it does not recognize is treated as absent.
         """
         # DEPRECATED(spec-pr-164): remove in aiosendspin <version>
         normalized = _rewrite_legacy_delay_key(d)
@@ -231,6 +302,8 @@ class PlayerStatePayload(SendspinModel):
         if "supported_commands" in d:
             normalized["supported_commands"] = commands
         normalized["ignored_commands"] = ignored or None
+        if _has_unknown_codec(d.get("format")):
+            del normalized["format"]
         return super().__pre_deserialize__(normalized)
 
     def __post_init__(self) -> None:
@@ -268,6 +341,8 @@ class PlayerCommandPayload(SendspinModel):
     """True to mute, false to unmute, only set if command is mute."""
     output_delay_ms: int | None = None
     """Delay in milliseconds (0-5000), only set if command is set_output_delay."""
+    multichannel_group: MultichannelGroup | None = None
+    """Multichannel group to store, only with set_multichannel_group; None removes it."""
 
     @classmethod
     def __pre_deserialize__(cls, d: dict[str, Any]) -> dict[str, Any]:
@@ -308,6 +383,14 @@ class PlayerCommandPayload(SendspinModel):
         elif self.output_delay_ms is not None:
             raise ValueError(
                 f"output_delay_ms should not be provided for command '{self.command.value}'"
+            )
+
+        if (
+            self.command != PlayerCommand.SET_MULTICHANNEL_GROUP
+            and self.multichannel_group is not None
+        ):
+            raise ValueError(
+                f"multichannel_group should not be provided for command '{self.command.value}'"
             )
 
     # DEPRECATED(spec-pr-164): remove in aiosendspin <version>

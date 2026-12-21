@@ -24,8 +24,8 @@ DATA = "data"
 ARCHIVE = "library_enrichment/enrichment.db"
 FORMAT_VERSION = 1
 MAX_ARCHIVE_SCHEMA = 11
-PINNED_SERVER_VERSION = "2.10.15"
-PINNED_LIBRARY_SCHEMA = 58
+PINNED_SERVER_VERSION = "2.11.1"
+PINNED_LIBRARY_SCHEMA = 76
 REQUIRED = {"settings.json", "library.db", "auth.db", ARCHIVE}
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import enum
 import os
 import re
 import sys
@@ -25,14 +26,13 @@ import playlist_bridge as bridge  # noqa: E402
 import sendspin_availability as availability  # noqa: E402
 import sendspin_cast_delay as cast_delay  # noqa: E402
 import sendspin_cast_status as cast_status  # noqa: E402
-import sendspin_controller_switch as switch  # noqa: E402
 import sendspin_discovery_status as discovery  # noqa: E402
 import sendspin_non_audio_clients as non_audio  # noqa: E402
 import sendspin_opus_bitrate as opus  # noqa: E402
 import sendspin_source_status as source_status  # noqa: E402
 import sendspin_timing_status as timing  # noqa: E402
 
-# streams_audio_2_10_15.py and sendspin_player_2_10_15.py are verbatim pinned
+# streams_audio_2_11_1.py and sendspin_player_2_11_1.py are verbatim pinned
 # copies of upstream, which deliberately uses PEP 758
 # parenthesis-free multi-exception syntax (`except A, B:`, server PR #4254).
 # That syntax is only valid on Python 3.14+ (the server's own requires-python
@@ -44,19 +44,19 @@ requires_py314 = pytest.mark.skipif(
 )
 
 # the modules exactly as the pinned server release ships them
-UPSTREAM = ROOT / "tests" / "fixtures" / "hass_player_2_10_15.py"
-QUEUE_LOADER = ROOT / "tests" / "fixtures" / "queue_loader_2_10_15.py"
-STREAMS_AUDIO = ROOT / "tests" / "fixtures" / "streams_audio_2_10_15.py"
-# aiosendspin as server 2.10.15 pins it (aiosendspin[server]==11.0.0)
-AIOSENDSPIN_CODECS = ROOT / "tests" / "fixtures" / "aiosendspin_codecs_11_0_0.py"
-AIOSENDSPIN_PLAYER_V1 = ROOT / "tests" / "fixtures" / "aiosendspin_player_v1_11_0_0.py"
-AIOSENDSPIN_TYPES = ROOT / "tests" / "fixtures" / "aiosendspin_types_11_0_0.py"
-AIOSENDSPIN_PLAYER_MODEL = ROOT / "tests" / "fixtures" / "aiosendspin_player_model_11_0_0.py"
-AIOSENDSPIN_CLIENT = ROOT / "tests" / "fixtures" / "aiosendspin_client_11_0_0.py"
-SENDSPIN_PLAYER = ROOT / "tests" / "fixtures" / "sendspin_player_2_10_15.py"
-CHROMECAST_SENDSPIN_BRIDGE = ROOT / "tests" / "fixtures" / "chromecast_sendspin_bridge_2_10_15.py"
-SENDSPIN_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_provider_2_10_15.py"
-SENDSPIN_SOURCE_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_source_provider_2_10_15.py"
+UPSTREAM = ROOT / "tests" / "fixtures" / "hass_player_2_11_1.py"
+QUEUE_LOADER = ROOT / "tests" / "fixtures" / "queue_loader_2_11_1.py"
+STREAMS_AUDIO = ROOT / "tests" / "fixtures" / "streams_audio_2_11_1.py"
+# aiosendspin as server 2.11.1 pins it (aiosendspin[server]==14.0.0)
+AIOSENDSPIN_CODECS = ROOT / "tests" / "fixtures" / "aiosendspin_codecs_14_0_0.py"
+AIOSENDSPIN_PLAYER_V1 = ROOT / "tests" / "fixtures" / "aiosendspin_player_v1_14_0_0.py"
+AIOSENDSPIN_TYPES = ROOT / "tests" / "fixtures" / "aiosendspin_types_14_0_0.py"
+AIOSENDSPIN_PLAYER_MODEL = ROOT / "tests" / "fixtures" / "aiosendspin_player_model_14_0_0.py"
+AIOSENDSPIN_CLIENT = ROOT / "tests" / "fixtures" / "aiosendspin_client_14_0_0.py"
+SENDSPIN_PLAYER = ROOT / "tests" / "fixtures" / "sendspin_player_2_11_1.py"
+CHROMECAST_SENDSPIN_BRIDGE = ROOT / "tests" / "fixtures" / "chromecast_sendspin_bridge_2_11_1.py"
+SENDSPIN_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_provider_2_11_1.py"
+SENDSPIN_SOURCE_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_sources_2_11_1.py"
 
 
 @requires_py314
@@ -301,29 +301,51 @@ def test_sendspin_non_audio_roles_never_create_audio_player() -> None:
     class Audio:
         def __init__(self, *_: object, **__: object) -> None:
             self.static_delay_default_ms = None
+            self.session_only = False
+            self.device_info = None
 
     class Display:
         is_web_player = False
+        session_only = True
+        device_info = None
 
         def __init__(self, *_: object, **__: object) -> None:
             self._attr_supported_features = {"set_members"}
 
     class Source:
+        session_only = True
+        device_info = None
+
         def __init__(self, *_: object, **__: object) -> None:
             pass
 
-    kinds = type("Kinds", (), {"DISPLAY": "display", "VISUALIZER": "visualizer"})
+    kinds = type(
+        "Kinds", (),
+        {"DISPLAY": "display", "VISUALIZER": "visualizer", "LIGHT": "light", "CONTROLLER": "controller"},
+    )
     runtime = {
         "SendspinPlayer": Audio,
         "SendspinVisualizerPlayer": Display,
         "SendspinSourcePlayer": Source,
+        "SendspinMultiChannelPlayer": Audio,
+        "SendspinBasePlayer": object,
+        "MULTI_CHANNEL_ID_PREFIX": "multichannel_",
+        "CONF_UNDERLYING_PLAYER_ID": "underlying_player_id",
         "PlayerType": kinds,
+        "ProtocolRole": type("ProtocolRole", (), {"NATIVE": "native"}),
         "role_family": lambda role: role.split("@", 1)[0],
     }
     exec("from __future__ import annotations\nclass Provider:\n" + method_source, runtime)  # noqa: S102
     instance = runtime["Provider"]()
-    for attr in ("_bridge_identifiers", "_bridge_player_types", "_bridge_underlying_players", "_bridge_static_delay_defaults"):
+    bridge_maps = sorted(
+        {node.attr for node in ast.walk(method) if isinstance(node, ast.Attribute) and node.attr.startswith("_bridge_")}
+    )
+    assert bridge_maps, "the pinned _create_player no longer reads its bridge maps"
+    for attr in bridge_maps:
         setattr(instance, attr, {})
+    instance._device_role = lambda player: "audio"
+    stored = type("Config", (), {"get_protocol_value": lambda self, *_: None})()
+    instance.mass = type("Mass", (), {"config": stored})()
 
     def create(*roles: str, product_name: str | None = None) -> object:
         device_info = type("DeviceInfo", (), {"product_name": product_name})() if product_name else None
@@ -333,13 +355,25 @@ def test_sendspin_non_audio_roles_never_create_audio_player() -> None:
 
     assert isinstance(create("player@v1"), Audio)
     assert isinstance(create("source@v1"), Source)
-    for role in ("metadata@v1", "artwork@v1", "color@v1", "visualizer@v1", "controller@v1"):
+    # the server's own classification at 2.11.1, which the patch must leave alone
+    for role, kind in (
+        ("metadata@v1", "display"), ("artwork@v1", "display"), ("color@v1", "light"),
+        ("visualizer@v1", "visualizer"), ("controller@v1", "controller"),
+    ):
         result = create(role)
         assert isinstance(result, Display), role
-        assert result._attr_type in {"display", "visualizer"}
-        if role == "controller@v1":
-            assert result._attr_supported_features == set()
+        assert result._attr_type == kind
+        assert result._attr_supported_features == {"set_members"}
         assert result.is_web_player is False
+    # the patch: a role family the server does not know, and no roles at all
+    for roles in (("telemetry@v1",), ()):
+        unknown = create(*roles)
+        assert isinstance(unknown, Display), roles
+        assert unknown._attr_type == "display"
+        assert unknown._attr_supported_features == set()
+    artwork_display = create("artwork@v1", product_name="Music Assistant Display")
+    assert artwork_display.is_web_player is True
+    assert artwork_display._attr_private is True
     browser_display = create("metadata@v1", product_name="Music Assistant Display")
     assert isinstance(browser_display, Display)
     assert browser_display.is_web_player is True
@@ -355,6 +389,8 @@ def test_sendspin_discovery_status_is_read_only_and_admin_scoped() -> None:
     assert '"sendspin/display_capabilities"' in patched
     assert "required_scope=Scope.CONFIG_PROVIDERS_READ" in patched
     assert "required_scope=Scope.PLAYERS_CONTROL" in patched
+    # 2.11.1 dropped the SENDSPIN_SERVER_PORT constant; a leftover reference would only fail when called
+    assert "SENDSPIN_SERVER_PORT" not in patched
     with pytest.raises(SystemExit, match="Sendspin discovery anchor found 0 times"):
         discovery.apply("class SendspinProvider: pass")
 
@@ -383,7 +419,6 @@ def test_sendspin_discovery_status_is_read_only_and_admin_scoped() -> None:
     runtime = {
         "_manual_client_url": manual_url,
         "urlsplit": __import__("urllib.parse", fromlist=["urlsplit"]).urlsplit,
-        "SENDSPIN_SERVER_PORT": 8927,
         "CONF_ALLOW_LEGACY_CLIENTS": "allow_legacy_clients",
     }
     exec("from __future__ import annotations\nclass Provider:\n" + method_source, runtime)  # noqa: S102
@@ -391,6 +426,7 @@ def test_sendspin_discovery_status_is_read_only_and_admin_scoped() -> None:
     instance._manual_ip_config = (
         "192.168.1.10", "bad", "ws://user:pass@192.168.1.11:8927/secret?token=abc",
     )
+    instance.server_port = 8927
     instance.server_api = type(
         "Server",
         (),
@@ -427,7 +463,8 @@ def test_sendspin_discovery_status_is_read_only_and_admin_scoped() -> None:
 @requires_py314
 def test_sendspin_timing_reports_are_observed_not_inferred_from_config() -> None:
     original = SENDSPIN_PLAYER.read_text(encoding="utf-8")
-    patched = timing.apply(cast_delay.apply(opus.apply(original, opus.EDITS[opus.PROVIDER])))
+    # sendspin_opus_bitrate edits this file too; it rejoins this chain once its server half is ported to 2.11
+    patched = timing.apply(cast_delay.apply(original))
     assert timing.apply(patched) == patched
     assert "sendspin_timing_status.py" in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match="Sendspin timing anchor found 0 times"):
@@ -467,7 +504,9 @@ def test_sendspin_timing_reports_are_observed_not_inferred_from_config() -> None
     instance = namespace["Player"]()
     instance.extra_attributes = {}
     instance.logger = type("Logger", (), {"debug": lambda self, *_: None})()
-    instance.config = type("Config", (), {"get_value": lambda self, *_: 260})()
+    instance.config = type(
+        "Config", (), {"values": {"sendspin_static_delay": 260}, "get_value": lambda self, *_: 260}
+    )()
     instance.static_delay_default_ms = 0
     changes: list[str] = []
     instance.update_state = lambda: changes.append("event")
@@ -481,28 +520,19 @@ def test_sendspin_timing_reports_are_observed_not_inferred_from_config() -> None
     assert changes == ["event", "event", "event"]
 
 
-@requires_py314
-def test_sendspin_switch_is_advertised_with_pinned_server_handler() -> None:
-    original = SENDSPIN_PLAYER.read_text(encoding="utf-8")
-    patched = switch.apply(timing.apply(cast_delay.apply(opus.apply(original, opus.EDITS[opus.PROVIDER]))))
-    assert switch.apply(patched) == patched
-    assert "sendspin_controller_switch.py" in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
-    with pytest.raises(SystemExit, match="Sendspin switch anchor found 0 times"):
-        switch.apply("SUPPORTED_GROUP_COMMANDS = []")
+def test_sendspin_switch_is_advertised_by_the_pinned_aiosendspin() -> None:
+    """The retired sendspin_controller_switch patch must stay unnecessary.
 
-    tree = ast.parse(patched)
-    commands = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == "SUPPORTED_GROUP_COMMANDS" for target in node.targets)
-    )
-    names = [ast.unparse(item) for item in commands.value.elts]
-    assert names[-1] == "MediaCommand.SWITCH"
-    assert names.count("MediaCommand.SWITCH") == 1
-
-    controller = ROOT / "tests" / "fixtures" / "aiosendspin_controller_v1_11_0_0.py"
-    assert "handle_switch_command()" in controller.read_text(encoding="utf-8")
+    aiosendspin's controller group role advertises `switch` itself from 14.0.0
+    (as pinned by server 2.11.1), so the patch that added it to the server's
+    own command list was removed. If a later release drops it here, bring the
+    patch back instead of losing the command silently.
+    """
+    group_role = ROOT / "tests" / "fixtures" / "aiosendspin_controller_group_14_0_0.py"
+    source = group_role.read_text(encoding="utf-8")
+    method = source.split("def _get_supported_commands(", 1)[1].split("\n    def ", 1)[0]
+    assert "MediaCommand.SWITCH" in method
+    assert "sendspin_controller_switch" not in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
 
 
 @requires_py314
@@ -611,9 +641,10 @@ def test_cast_bridge_delay_is_configurable_before_receiver_connects() -> None:
     source = SENDSPIN_PLAYER.read_text(encoding="utf-8")
     patched = cast_delay.apply(source)
     assert cast_delay.apply(patched) == patched
-    assert 'underlying.provider.domain == "chromecast"' in patched
-    assert "not _OUTPUT_DELAY_COMMANDS.isdisjoint(player_role.state_supported_commands)" in patched
-    assert "range=(0, 5000)" in patched
+    assert "cast_bridge_manager.get_bridge_by_client_id(self.protocol_id) is not None" in patched
+    assert "if cast_bridge or self.supports_static_delay:" in patched
+    # the entry the gate guards is the server's own, with its own range constants
+    assert "range=(MIN_SENDSPIN_STATIC_DELAY, MAX_SENDSPIN_STATIC_DELAY)" in patched
     assert "sendspin_cast_delay.py" in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match="Cast delay anchor found 0 times"):
         cast_delay.apply("class SendspinPlayer: pass")
@@ -621,38 +652,57 @@ def test_cast_bridge_delay_is_configurable_before_receiver_connects() -> None:
     tree = ast.parse(patched)
     player = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SendspinPlayer")
     method = next(node for node in player.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "get_config_entries")
+    # the helper the patch calls must exist on the same class in the pinned release
+    assert any(isinstance(node, ast.FunctionDef) and node.name == "_get_cast_bridge_manager" for node in player.body)
     method_source = "\n".join(f"    {line}" for line in ast.unparse(method).splitlines())
     namespace = {
         "ConfigEntry": lambda **kwargs: kwargs,
-        "ConfigEntryType": type("ConfigEntryType", (), {"INTEGER": "integer"}),
+        "ConfigEntryType": type("ConfigEntryType", (), {"INTEGER": "integer", "LABEL": "label", "STRING": "string"}),
         "CONF_SENDSPIN_STATIC_DELAY": "sendspin_static_delay",
+        "MIN_SENDSPIN_STATIC_DELAY": 0,
+        "MAX_SENDSPIN_STATIC_DELAY": 5000,
         "_OUTPUT_DELAY_COMMANDS": frozenset({"set_output_delay", "set_static_delay"}),
-        "HIDDEN_ANNOUNCE_VOLUME_CONFIG_ENTRIES": [],
+        "_CROSSFADE_DIFFERENT_SAMPLE_RATES_HIDDEN": {"key": "crossfade_hidden"},
+        "BridgePlayerRole": type("BridgePlayerRole", (), {}),
+        "PlayerPersistentState": object,
+        "cast": lambda _type, value: value,
     }
     class_source = "class Base:\n    async def get_config_entries(self): return []\nclass Player(Base):\n" + method_source
     exec(class_source, namespace)  # noqa: S102
     instance = namespace["Player"]()
     instance.static_delay_default_ms = 330
-    instance._hass_announce_entity_id = None
+    instance.protocol_id = "cast-bridge-id"
+    instance.playback_quality_codecs = ()
     instance._player_role = None
-    for domain, expected in (("chromecast", 1), ("airplay", 0)):
-        underlying = type("Underlying", (), {"provider": type("Provider", (), {"domain": domain})()})()
-        players = type("Players", (), {"get_player": lambda self, _, u=underlying: u})()
-        instance.mass = type("Mass", (), {"players": players})()
-        instance.underlying_player_id = "base-id"
+    instance.supports_static_delay = False
+    instance.api = type("Api", (), {"is_connected": True})()
+    instance.provider = type("Provider", (), {"is_virtual_player": lambda self, _: False})()
+
+    def delay_entries() -> list[dict]:
         entries = asyncio.run(instance.get_config_entries())
-        assert len(entries) == expected
-        if expected:
-            assert entries[0]["key"] == "sendspin_static_delay"
-            assert entries[0]["default_value"] == 330
-            assert entries[0]["range"] == (0, 5000)
-    instance._player_role = type("Role", (), {"get_supported_formats": lambda self: [], "state_supported_commands": {"set_static_delay"}})()
-    assert len(asyncio.run(instance.get_config_entries())) == 1
+        return [entry for entry in entries if entry["key"] == "sendspin_static_delay"]
+
+    known_bridges = {"cast-bridge-id": object()}
+    bridge_manager = type("Manager", (), {"get_bridge_by_client_id": lambda self, client_id: known_bridges.get(client_id)})()
+    # an idle Cast bridge: no live role, but the Chromecast provider knows this protocol id
+    instance._get_cast_bridge_manager = lambda: bridge_manager
+    entries = delay_entries()
+    assert len(entries) == 1
+    assert entries[0]["default_value"] == 330
+    assert entries[0]["range"] == (0, 5000)
+    # some other bridge the Cast manager does not know, and no Chromecast provider at all
+    instance.protocol_id = "airplay-bridge-id"
+    assert delay_entries() == []
+    instance._get_cast_bridge_manager = lambda: None
+    assert delay_entries() == []
+    # a live role that takes a delay still gets the entry without any bridge
+    instance.supports_static_delay = True
+    assert len(delay_entries()) == 1
 
 
 def test_the_fixture_matches_the_pinned_server_release() -> None:
     dockerfile = (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
-    assert 'ARG SERVER_VERSION="2.10.15"' in dockerfile, (
+    assert 'ARG SERVER_VERSION="2.11.1"' in dockerfile, (
         "the server moved; refresh the tests/fixtures/*_<version>.py copies from the new "
         "release and re-check the anchors in music_assistant_lm/patches/*.py"
     )
@@ -695,43 +745,6 @@ def test_design_doc_lists_every_build_time_script_with_the_right_counts() -> Non
     assert (total, anchor_count, plugin_count) == (len(scripts), len(anchors), len(plugins))
 
 
-def _parse_server_version(dockerfile_text: str) -> tuple[int, ...]:
-    """Parse a Dockerfile's pinned SERVER_VERSION as a tuple of ints.
-
-    CalVer-ish MAJOR.MINOR.PATCH, but tolerate a trailing dev/beta suffix
-    (e.g. "2.11.0b1") by only parsing the leading digit groups. Split out
-    from `_pinned_server_version` so the parsing/compare logic itself can be
-    unit tested against synthetic input without touching the real Dockerfile.
-    """
-    match = re.search(r'ARG SERVER_VERSION="(\d+)\.(\d+)\.(\d+)', dockerfile_text)
-    assert match, 'could not find ARG SERVER_VERSION="MAJOR.MINOR.PATCH..." in the Dockerfile'
-    return tuple(int(part) for part in match.groups())
-
-
-def _pinned_server_version() -> tuple[int, ...]:
-    """Parse the real Dockerfile's pinned SERVER_VERSION as a tuple of ints."""
-    dockerfile = (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
-    return _parse_server_version(dockerfile)
-
-
-def test_parse_server_version_compares_correctly_around_the_2_11_boundary() -> None:
-    """The tripwire's version compare must pass at 2.10.5 and fail at 2.11.0."""
-    assert _parse_server_version('ARG SERVER_VERSION="2.10.5"') < (2, 11, 0)
-    assert _parse_server_version('ARG SERVER_VERSION="2.11.0"') >= (2, 11, 0)
-    # a trailing dev/beta suffix must not break parsing
-    assert _parse_server_version('ARG SERVER_VERSION="2.11.0b1"') >= (2, 11, 0)
-
-
-def test_playlist_bridge_requires_responsibility_review_at_2_11() -> None:
-    """Migration parity does not establish archive parity at an upstream bump."""
-    assert _pinned_server_version() < (2, 11, 0), (
-        "SERVER_VERSION reached 2.11.0+: review migration parity and preserve or "
-        "replace archival before retiring the bridge. Read "
-        "docs/playlist-bridge-vs-upstream.md. Selected enrichment captures do not "
-        "yet replace builtin mirror application or bulk controls."
-    )
-
-
 def test_apply_adds_source_mirroring_and_select_source() -> None:
     patched = patch.apply(UPSTREAM.read_text(encoding="utf-8"))
 
@@ -744,6 +757,9 @@ def test_apply_adds_source_mirroring_and_select_source() -> None:
     assert 'elif key == "source_list":' in patched
     assert 'self._extra_attributes["hass_source"]' in patched
     assert 'service="select_source"' in patched
+    # from 2.11 the Home Assistant player is a protocol object: its entity id is protocol_id
+    assert 'target={"entity_id": self.protocol_id}' in patched
+    assert "self.player_id" not in patched
     assert "from music_assistant_models.errors import PlayerCommandFailed" in patched
     # the External passive source the provider adds for next/previous stays
     assert 'if x.id == "External"]' in patched
@@ -1265,50 +1281,25 @@ def test_playlist_bridge_manifest_and_module_are_valid() -> None:
     assert manifest["domain"] == "playlist_bridge"
     assert manifest["codeowners"] == ["@trooperthorn"]
     compile(bridge.INIT_PY, "playlist_bridge/__init__.py", "exec")
-    assert "migrate_playlist" in bridge.INIT_PY
-    assert "archive_playlists" in bridge.INIT_PY
     assert '"playlist_bridge/archive_playlists"' in bridge.INIT_PY
+    # the old command name stays registered for fork frontends that still call it
+    assert '"playlist_bridge/migrate_playlist"' in bridge.INIT_PY
     assert bridge.INIT_PY.count("required_scope=Scope.LIBRARY_WRITE") == 2
     # a long bulk archive job must never jump ahead of interactive tasks
     assert "priority=True" not in bridge.INIT_PY.split("async def archive_playlists")[1].split("async def _archive_playlists")[0]
-    # the throwaway builtin copy created during a migration must always be
-    # cleaned up, success or failure
-    assert "await builtin.library_remove(matched_playlist.item_id, MediaType.PLAYLIST)" in bridge.INIT_PY
-    # the plugin must resolve destinations from the caller's own configured
-    # providers, not a global domain lookup, or it reintroduces the
-    # scope-escape bug the closed upstream PR shipped
-    assert "self.mass.music.providers" in bridge.INIT_PY
-    assert "self.mass.get_provider(destination" not in bridge.INIT_PY
+    # server 2.11 dropped or reshaped everything the fork's own migration called
+    # (is_safe_name, the builtin import_playlist return value, the matching
+    # call's signature and playlists.tracks); none of it may come back
+    for gone in ("is_safe_name", "match_imported_playlist_tracks", "builtin.import_playlist", "playlists.tracks("):
+        assert gone not in bridge.INIT_PY, gone
     # translation_owner must come from the base Provider property
     # (f"provider.{domain}"), not the bare domain, or the background task's
     # translation key never resolves
     assert "translation_owner=self.translation_owner" in bridge.INIT_PY
 
-    # guards ported from upstream #5989 -- see the module docstring and the
-    # inline "mirrors upstream #5989" comments for why each one exists
-    assert "item.available" in bridge.INIT_PY  # exclude unavailable providers before matching
-    assert "is_dynamic" in bridge.INIT_PY  # reject dynamic source playlists
-    assert "is_streaming_provider" in bridge.INIT_PY  # reject non-streaming, non-builtin destinations
-    assert "PLAYLIST_TRACKS_EDIT" in bridge.INIT_PY  # destination must support editing playlists
-    assert "supported_media_types" in bridge.INIT_PY  # destination must support track playlists
-    assert "is_safe_name" in bridge.INIT_PY  # validate the destination playlist name
-    assert "from music_assistant.helpers.security import is_safe_name" in bridge.INIT_PY
-    # the source playlist's own provider must also be available/allowed, not
-    # just the destination
-    assert "playlist.provider_mappings" in bridge.INIT_PY
-
     strings = json.loads(bridge.STRINGS_JSON)
     assert strings["manifest"]["description"] == manifest["description"]
-    assert strings["background_task"]["playlist_bridge_migrate"] == "Migrate playlist {0} to {1}"
-    assert strings["background_task"]["playlist_bridge_archive"] == "Archive playlists ({0})"
-
-
-def test_playlist_bridge_match_policy_docstring_states_it_has_no_effect() -> None:
-    """match_policy must never be presented as honoured; see docs/playlist-bridge-vs-upstream.md."""
-    assert "HAS NO EFFECT IN THIS BRIDGE" in bridge.INIT_PY
-    assert "PlaylistMatchPolicy" in bridge.INIT_PY
-    assert "server PR #5989" in bridge.INIT_PY
-    assert "2.11.0" in bridge.INIT_PY
+    assert strings["background_task"] == {"playlist_bridge_archive": "Archive playlists ({0})"}
 
 
 # playlist_bridge behavior: the real server package is not installed in this
@@ -1316,25 +1307,20 @@ def test_playlist_bridge_match_policy_docstring_states_it_has_no_effect() -> Non
 # handful of server names it actually touches at runtime, same technique as
 # _library_trash_provider above. Annotations are postponed (the plugin
 # itself carries `from __future__ import annotations`) so server-only types
-# used only as type hints (Playlist, MusicProvider, BackgroundTask) never
+# used only as type hints (BackgroundTask) never
 # need real stand-ins; only names used in executable statements do.
-
-
-class _StubMediaType:
-    TRACK = "track"
-    PLAYLIST = "playlist"
 
 
 class _StubMusicAssistantError(Exception):
     pass
 
 
-class _StubProviderUnavailableError(_StubMusicAssistantError):
-    pass
+class _StubPlaylistMatchPolicy(enum.StrEnum):
+    """The values of music_assistant_models.enums.PlaylistMatchPolicy at 1.1.264."""
 
-
-class _StubMusicProvider:
-    """Marker base so the plugin's isinstance(provider, MusicProvider) checks pass."""
+    EXACT = "exact"
+    SAME_RECORDING = "same_recording"
+    BEST_EFFORT = "best_effort"
 
 
 def _playlist_bridge_provider():
@@ -1355,12 +1341,9 @@ def _playlist_bridge_provider():
         calls["report"].append(markdown)
 
     namespace = {
-        "MediaType": _StubMediaType,
         "MusicAssistantError": _StubMusicAssistantError,
-        "ProviderUnavailableError": _StubProviderUnavailableError,
         "InvalidDataError": _StubMusicAssistantError,
-        "MusicProvider": _StubMusicProvider,
-        "is_safe_name": lambda name: ".." not in name and "/" not in name,
+        "PlaylistMatchPolicy": _StubPlaylistMatchPolicy,
         "update_current_task_progress_from_index": update_current_task_progress_from_index,
         "report_current_task_failure": report_current_task_failure,
         "set_current_task_report": set_current_task_report,
@@ -1387,95 +1370,36 @@ class _Playlist:
         self.is_dynamic = is_dynamic
 
 
-class _Track:
-    def __init__(self, provider_mappings) -> None:
-        self.provider_mappings = provider_mappings
-
-
-class _BuiltinProvider(_StubMusicProvider):
-    """Stands in for self.mass.get_provider("builtin") in _migrate_playlist."""
-
-    def __init__(self) -> None:
-        self.removed: list[tuple] = []
-
-    async def import_playlist(self, m3u_data):
-        return _Playlist("matched-1", "Matched", [])
-
-    async def match_imported_playlist_tracks(self, item_id, instance_ids):
-        return None
-
-    async def library_remove(self, item_id, media_type):
-        self.removed.append((item_id, media_type))
-        return True
-
-
-class _Destination:
-    def __init__(self, instance_id="spotify1", name="Spotify", fail=False) -> None:
-        self.instance_id = instance_id
-        self.name = name
-        self.fail = fail
-
-    async def add_playlist_tracks(self, item_id, track_ids):
-        if self.fail:
-            raise _StubMusicAssistantError("destination rejected tracks")
-
-
-class _MigratePlaylistsController:
-    """The self.mass.music.playlists surface _migrate_playlist calls."""
-
-    def __init__(self, tracks_for_matched) -> None:
-        self._tracks_for_matched = tracks_for_matched
-
-    async def export_playlist(self, item_id):
-        return f"m3u:{item_id}"
-
-    async def create_playlist(self, name, media_types, instance_id):
-        return _Playlist("new-1", name, [_Mapping("spotify", instance_id, "new-item-1")])
-
-    async def tracks(self, item_id, provider):
-        for track in self._tracks_for_matched:
-            yield track
-
-
-def _migrate_mass(builtin, playlists_controller):
-    music = type("Music", (), {"playlists": playlists_controller})()
-    return type("Mass", (), {"music": music, "get_provider": lambda self, domain: builtin if domain == "builtin" else None})()
-
-
-def test_migrate_playlist_removes_throwaway_builtin_playlist_on_success() -> None:
+def test_migrate_playlist_forwards_to_the_server_command() -> None:
     import asyncio
 
-    builtin = _BuiltinProvider()
-    matched_track = _Track([_Mapping("spotify", "spotify1", "dest-track-1")])
+    forwarded: list[tuple] = []
+
+    class _Playlists:
+        async def migrate_playlist(self, db_playlist_id, destination_provider="builtin", name=None, match_policy=None):
+            forwarded.append((db_playlist_id, destination_provider, name, match_policy))
+            return "task"
+
     ctl, _calls = _playlist_bridge_provider()
-    ctl.mass = _migrate_mass(builtin, _MigratePlaylistsController([matched_track]))
+    ctl.mass = type("Mass", (), {"music": type("Music", (), {"playlists": _Playlists()})()})()
 
-    playlist = _Playlist("10", "My Playlist", [])
-    destination = _Destination()
+    # the argument order of the released frontend call: id, destination, policy, name
+    assert asyncio.run(ctl.migrate_playlist("10", "spotify1", "exact", "Copy")) == "task"
+    assert asyncio.run(ctl.migrate_playlist("11", "builtin")) == "task"
+    assert forwarded == [
+        ("10", "spotify1", "Copy", _StubPlaylistMatchPolicy.EXACT),
+        ("11", "builtin", None, _StubPlaylistMatchPolicy.SAME_RECORDING),
+    ]
+    with pytest.raises(_StubMusicAssistantError, match="not a playlist match policy"):
+        asyncio.run(ctl.migrate_playlist("12", "builtin", "anything goes"))
+    assert len(forwarded) == 2
 
-    asyncio.run(ctl._migrate_playlist(playlist, destination, "My Playlist"))
 
-    # the throwaway builtin copy used only to run the matching pipeline must
-    # not leak an orphaned .m3u file behind a successful migration
-    assert builtin.removed == [("matched-1", _StubMediaType.PLAYLIST)]
-
-
-def test_migrate_playlist_removes_throwaway_builtin_playlist_when_migration_raises() -> None:
-    import asyncio
-
-    builtin = _BuiltinProvider()
-    matched_track = _Track([_Mapping("spotify", "spotify1", "dest-track-1")])
-    ctl, _calls = _playlist_bridge_provider()
-    ctl.mass = _migrate_mass(builtin, _MigratePlaylistsController([matched_track]))
-
-    playlist = _Playlist("10", "My Playlist", [])
-    destination = _Destination(fail=True)
-
-    with pytest.raises(_StubMusicAssistantError, match="rejected the migrated tracks"):
-        asyncio.run(ctl._migrate_playlist(playlist, destination, "My Playlist"))
-
-    # cleanup must still run (via finally) even though the migration itself raised
-    assert builtin.removed == [("matched-1", _StubMediaType.PLAYLIST)]
+def test_the_stubbed_match_policy_matches_the_pinned_models() -> None:
+    enums = (ROOT / "tests" / "fixtures" / "music_assistant_models_enums_1_1_264.py").read_text(encoding="utf-8")
+    block = enums.split("class PlaylistMatchPolicy(StrEnum):", 1)[1].split("\nclass ", 1)[0]
+    values = set(re.findall(r'^    [A-Z_]+ = "([a-z_]+)"$', block, flags=re.MULTILINE))
+    assert values == {member.value for member in _StubPlaylistMatchPolicy}
 
 
 class _ArchivePlaylistsController:

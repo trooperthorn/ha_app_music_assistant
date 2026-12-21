@@ -1,5 +1,60 @@
 # Decisions
 
+## Server 2.11.1, stage 1: pins, fixtures, one retirement, the small ports (2026-12-20)
+
+2.11 is a port, not a rename. Players became protocol objects
+(`SendspinBasePlayer` and `HomeAssistantPlayer` subclass `PlayerProtocol`,
+their id is `protocol_id`), `providers/sendspin_source/` folded into
+`providers/sendspin/sources.py`, aiosendspin went 11.0.0 -> 14.0.0, the
+models 1.1.205 -> 1.1.264, and the library schema 58 -> 76. The work is
+staged; this entry covers the first stage and the image does not build until
+the rest lands, because an unported anchor patch fails the build by design.
+
+Done here:
+
+- Fixtures are the 2.11.1, aiosendspin 14.0.0 and models 1.1.264 sources.
+  `sendspin_source_provider_2_10_15.py` became `sendspin_sources_2_11_1.py`.
+- `sendspin_controller_switch` is retired: aiosendspin's
+  `ControllerGroupRole._get_supported_commands` advertises `switch` itself. A
+  test pins that against the aiosendspin fixture.
+- `sendspin_cast_delay` re-anchors on `if self.supports_static_delay:` and
+  recognises a Cast bridge through the Chromecast provider's bridge manager,
+  as the module itself does, because `underlying_player_id` is gone.
+- `sendspin_discovery_status` reads `self.server_port`; the
+  `SENDSPIN_SERVER_PORT` constant was removed. The old test injected that
+  name, so it would have passed against a patch that fails when called.
+- `hass_source_select` targets `self.protocol_id`.
+- `sendspin_non_audio_clients` shrank to what upstream still lacks: the
+  unknown-role fallback and the browser display marking. Controller-only
+  clients now get upstream's `CONTROLLER` type with `SET_MEMBERS`, not the
+  fork's featureless display.
+- `sendspin_availability` and `sendspin_timing_status` apply unchanged.
+- `playlist_bridge` lost its migration (see
+  [playlist-bridge-vs-upstream.md](playlist-bridge-vs-upstream.md)); the
+  version tripwire that demanded this review is removed with it.
+- The recovery verifier is pinned to 2.11.1 and schema 76. The server ID and
+  Fernet key are still read from `settings.json` the same way.
+
+`privileged` stays `[SYS_ADMIN, DAC_READ_SEARCH]`. Upstream removed both
+from its stable app on 2026-12-17 ("Drop the mount privileges from the
+stable app", home-assistant-addon #52) and `privileged` was a synced key, so
+the sync dropped them here too. This app's drive wrapper still mounts the
+music drive and runs `rsync` over it, so the two are now appended through
+`EXTRA_LIST_ITEMS` and survive upstream's removal.
+
+`SERVER_EXPECTS_FRONTEND` is 2.17.405.post1. The server now pins its
+frontend as a release wheel URL, not `==`, which the sync script's pattern
+did not match, so the recorded value had silently stayed at 2.17.297.
+
+Not done, each failing its tests until ported: `sendspin_cast_status`,
+`sendspin_source_status`, `play_source_steer`, `artist_bio_provenance`, the
+server half of `sendspin_opus_bitrate`, and Library Enrichment's Spotify
+adapter (`SUPPORTED_SERVER` stays 2.10.15 until then). In 2.11 a player's
+`extra_attributes` come from its device protocol only, so attributes a patch
+sets on a Sendspin bridge (timing, Cast state) no longer reach the API for a
+player whose device protocol is something else; `sendspin_timing_status`
+applies but is affected, and the Cast status redesign has to solve it.
+
 ## Server 2.10.15: a rename of the 2.10.14 move, no anchor changes (2026-12-06)
 
 2.10.15 shipped before the 2.10.14 move merged, and the sync always takes the

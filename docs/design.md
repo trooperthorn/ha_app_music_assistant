@@ -47,7 +47,7 @@ installed server in place while the image builds, one script per change,
 each documenting what it changes and why. The Dockerfile runs every script
 after the frontend wheel is installed.
 
-Today there are sixteen: twelve anchor patches that rewrite exact lines in an
+Today there are fifteen: eleven anchor patches that rewrite exact lines in an
 already-installed file, and four plugin providers that add a self-contained
 new provider directory instead (see `docs/extension-points.md` for the
 distinction). The two shapes fail differently, which is why they are listed
@@ -131,10 +131,6 @@ Anchor patches:
   startup lead, and minimum buffer values to the Sendspin player's event state.
   Missing reports remain unknown, and a replacement connection clears old
   reports rather than treating a saved configuration value as an acknowledgement.
-- `sendspin_controller_switch.py`: advertises the controller `switch` command
-  already handled by the pinned aiosendspin server. It cycles playing groups
-  and prioritizes rejoining the client's previous group after a leave; the
-  browser SDK still sends it only when advertised by the server.
 - `sendspin_discovery_status.py`: adds an admin-scoped, read-only
   `sendspin/discovery_status` command. It reports listener, advertising,
   client-discovery, manual-address validity, and connected-client status
@@ -143,10 +139,13 @@ Anchor patches:
   The same patch provides `sendspin/display_capabilities` at player-control
   scope; the frontend checks its `browser_display_pairing` flag before opening
   a display connection during a frontend-first release.
-- `sendspin_non_audio_clients.py`: classifies artwork, color and controller-only
-  clients as non-audio devices, so they cannot be selected as speakers.
-  A browser `Music Assistant Display` client is account-paired through the
-  existing web pairing command and kept private to its authenticated session.
+- `sendspin_non_audio_clients.py`: a client that negotiated no known role
+  family becomes a non-audio device with no features, so it cannot be
+  selected as a speaker (server 2.11 classifies artwork, color and
+  controller-only clients itself; an unknown role still fell through to an
+  audio player). A browser `Music Assistant Display` client is account-paired
+  through the existing web pairing command and kept private to its
+  authenticated session.
 - `sendspin_source_status.py`: adds an admin-scoped, read-only status command
   for connected source clients, reported signal, selected destination, PCM
   activity, and the configured latency target. Its `api_version: 1` gates the
@@ -164,18 +163,14 @@ Anchor patches:
 
 Plugin providers:
 
-- `playlist_bridge.py`: a plugin provider registering a
-  `playlist_bridge/migrate_playlist` command that migrates a library
-  playlist's tracks into another provider's own playlist, reusing only the
-  already-merged, safe parts of the upstream playlist pipeline
-  (`export_playlist`, `import_playlist` with library matching, and the
-  generic `create_playlist`/`add_playlist_tracks`). It exists because the
-  fork frontend's "Migrate Playlist" dialog calls a command upstream never
-  shipped in a mergeable form (server PR #5926, closed unmerged with
-  unresolved authorization and false-success bugs); a reworked version
-  merged upstream as PR #5989 for server 2.11.0, so this plugin is a bridge
-  for the 2.10.x line only and retires itself once the pin crosses 2.11.0
-  (`tests/test_patches.py` carries the tripwire; see `docs/decisions.md`).
+- `playlist_bridge.py`: a plugin provider registering
+  `playlist_bridge/archive_playlists`, which copies library playlists into
+  the builtin provider as local `.m3u` files in one background task. Until
+  server 2.11 it also carried the fork's own playlist migration; the server
+  now ships `music/playlists/migrate_playlist` itself, so
+  `playlist_bridge/migrate_playlist` only forwards to that command for fork
+  frontends that still call the old name. See
+  [playlist-bridge-vs-upstream.md](playlist-bridge-vs-upstream.md).
 - `folder_browser.py`: a plugin provider registering a
   `config/providers/browse_path` command that lists the folders under the
   app's music roots (`/music`, the drive this app mounts; `/media`;

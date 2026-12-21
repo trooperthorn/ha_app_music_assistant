@@ -1,5 +1,5 @@
 """
-Sendspin Source provider implementation.
+Line-in sources of Sendspin clients.
 
 Exposes every connected Sendspin client with an active `source` role as a Music
 Assistant AudioSource, plus approved inputs that another server holds. Decoded PCM
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
@@ -41,25 +42,16 @@ from music_assistant_models.errors import (
 )
 from music_assistant_models.helpers import create_uri
 from music_assistant_models.media_items import AudioFormat, AudioSource, ProviderMapping
-from music_assistant_models.streamdetails import StreamDetails, StreamMetadata
+from music_assistant_models.streamdetails import StreamDetails
 
-from music_assistant.models.plugin import PluginProvider
-from music_assistant.providers.sendspin.constants import (
-    CONF_SOURCE_AUTOSTART_TARGET,
-    SOURCE_AUTOSTART_OFF,
-)
+from music_assistant.constants import CONF_ALLOW_AUDIO_ANALYSIS
+from music_assistant.helpers.player import get_available_player
 
 from .constants import (
-    AUTOSTART_SIGNAL_ABSENT_HOLD_S,
-    AUTOSTART_SIGNAL_DEBOUNCE_S,
-    CHUNK_DURATION_MS,
-    COLD_START_TIMEOUT_S,
-    CONF_TARGET_LATENCY,
-    DEFAULT_TARGET_LATENCY_MS,
-    OUTPUT_BIT_DEPTH,
-    OUTPUT_CHANNELS,
-    OUTPUT_SAMPLE_RATE,
-    SOURCE_TIMEOUT_S,
+    CONF_SOURCE_AUTOSTART_TARGET,
+    CONF_SOURCE_NAME,
+    DEFAULT_SOURCE_NAME,
+    SOURCE_AUTOSTART_OFF,
 )
 
 if TYPE_CHECKING:
@@ -74,24 +66,47 @@ if TYPE_CHECKING:
         SourceStream,
     )
     from aiosendspin.server.roles import SourceV1Role
-    from music_assistant_models.config_entries import ProviderConfig
-    from music_assistant_models.enums import ProviderFeature
-    from music_assistant_models.provider import ProviderManifest
+    from music_assistant_models.config_entries import ConfigValueType
 
     from music_assistant.mass import MusicAssistant
-    from music_assistant.providers.sendspin.provider import SendspinProvider
+    from music_assistant.models.player import Player
 
+    from .provider import SendspinProvider
+
+# PCM output format for a Sendspin source that has not announced its own yet. A
+# source plays in its own format once it does.
 OUTPUT_FORMAT = AudioFormat(
-    content_type=ContentType.PCM_S16LE,
-    sample_rate=OUTPUT_SAMPLE_RATE,
-    bit_depth=OUTPUT_BIT_DEPTH,
-    channels=OUTPUT_CHANNELS,
+    content_type=ContentType.PCM_S24LE,
+    sample_rate=48000,
+    bit_depth=24,
+    channels=2,
 )
-BRIDGE_OUTPUT_FORMAT = SendspinAudioFormat(
-    sample_rate=OUTPUT_SAMPLE_RATE,
-    bit_depth=OUTPUT_BIT_DEPTH,
-    channels=OUTPUT_CHANNELS,
-)
+
+# FFmpeg layout names for the FLAC channel order Sendspin audio wider than stereo uses.
+# Left unnamed, FFmpeg reads 3 and 4 channels in another order.
+FLAC_ORDER_CHANNEL_LAYOUTS = {3: "3.0", 4: "quad", 5: "5.0", 6: "5.1", 7: "6.1", 8: "7.1"}
+
+# Source audio the clock bridge buffers before playback starts, to absorb network jitter.
+TARGET_LATENCY_MS = 500
+
+CHUNK_DURATION_MS = 25
+
+# Give up and end the stream after this long without source audio (client
+# disconnected or reports unavailable). Outlasts the time the server needs to notice
+# a dropped connection, so a client that reconnects resumes the stream.
+SOURCE_TIMEOUT_S = 60.0
+
+# Fail the stream if the client sends nothing at all after being asked to start.
+# A source that never arrives is a failed acquisition, not a silent line-in.
+COLD_START_TIMEOUT_S = 5.0
+
+# Hold a new line-in signal this long before starting. A preamp hovering around its
+# detection threshold reports present/absent repeatedly.
+AUTOSTART_SIGNAL_DEBOUNCE_S = 2.0
+
+# Keep playing this long after the signal disappears, so the gap between tracks or a
+# quiet passage does not end the stream.
+AUTOSTART_SIGNAL_ABSENT_HOLD_S = 60.0
 
 
 @dataclass
@@ -110,6 +125,9 @@ class _SourceSession:
     # Selection time counts toward the source timeout before PCM arrives.
     last_pcm_monotonic: float = field(default_factory=time.monotonic)
     pcm_received: asyncio.Event = field(default_factory=asyncio.Event)
+    start_event: SourceStreamStartedEvent | None = None
+    # The format Music Assistant plays this session in, which every bridge converts to.
+    output_format: AudioFormat | None = None
 
 
 @dataclass
@@ -125,44 +143,39 @@ class _SourceClientState:
     selection_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
-class SendspinSourceProvider(PluginProvider):
-    """Expose Sendspin source-role clients as MA AudioSources."""
+class SendspinSources:
+    """Expose the inputs of Sendspin source-role clients as AudioSources of the Sendspin provider."""
 
-    def __init__(
-        self,
-        mass: MusicAssistant,
-        manifest: ProviderManifest,
-        config: ProviderConfig,
-        supported_features: set[ProviderFeature] | None = None,
-    ) -> None:
-        """Initialize the provider."""
-        super().__init__(mass, manifest, config, supported_features)
+    def __init__(self, provider: SendspinProvider) -> None:
+        """
+        Initialize for a Sendspin provider, without following its clients yet.
+
+        :param provider: The Sendspin provider that delivers the sources.
+        """
+        self.provider = provider
+        self.mass: MusicAssistant = provider.mass
+        self.logger = provider.logger.getChild("sources")
         self._clients: dict[str, _SourceClientState] = {}
         # Playback session of the last stream released per source, to tell a retry from a selection.
         self._released_playback_sessions: dict[str, str] = {}
         self._server_unsubscribe: Callable[[], None] | None = None
         self._unloading = False
 
-    async def loaded_in_mass(self) -> None:
-        """Start watching every source client, including ones that are already idle."""
-        await super().loaded_in_mass()
-        self._unloading = False
-        if (sendspin := self._sendspin_provider) is None:
-            return
-        self._server_unsubscribe = sendspin.server_api.add_event_listener(self._on_server_event)
-        for client in sendspin.server_api.connected_clients:
+    def start(self) -> None:
+        """Start following the Sendspin clients, including the ones that are connected already."""
+        server_api = self.provider.server_api
+        self._server_unsubscribe = server_api.add_event_listener(self._on_server_event)
+        for client in server_api.connected_clients:
             self._watch_client(client)
-        for client in sendspin.server_api.clients:
+        for client in server_api.clients:
             if self.get_player_input_sources(client.client_id):
                 self._refresh_player_listing(client.client_id)
 
-    async def unload(self, is_removed: bool = False) -> None:
-        """Handle unload/close of the provider."""
-        sendspin = self._sendspin_provider
-        clients = sendspin.server_api.clients if sendspin is not None else []
+    async def stop(self) -> None:
+        """End every source stream and stop following the clients, as the provider unloads."""
         listed_client_ids = [
             client.client_id
-            for client in clients
+            for client in self.provider.server_api.clients
             if self.get_player_input_sources(client.client_id)
         ]
         self._unloading = True
@@ -181,11 +194,15 @@ class SendspinSourceProvider(PluginProvider):
             self._refresh_player_listing(client_id)
 
     async def get_audio_sources(self) -> list[AudioSource]:
-        """Return one AudioSource per connected source client or approved held input."""
-        if (sendspin := self._sendspin_provider) is None:
-            return []
+        """
+        Return one AudioSource per connected source client or approved held input.
+
+        None for a client whose player the user disabled, or whose Sendspin output is off.
+        """
         sources: list[AudioSource] = []
-        for client in sendspin.server_api.clients:
+        for client in self.provider.server_api.clients:
+            if not self.mass.players.wants_protocol(client.client_id):
+                continue
             if client.is_connected:
                 if self._get_source_role(client) is None:
                     continue
@@ -206,6 +223,7 @@ class SendspinSourceProvider(PluginProvider):
             or client.connection is None
             or self._get_source_role(client) is None
             or "player" not in {role_family(role_id) for role_id in client.negotiated_role_ids}
+            or not self.mass.players.wants_protocol(player_id)
         ):
             return []
         return [self._audio_source(client)]
@@ -216,18 +234,27 @@ class SendspinSourceProvider(PluginProvider):
 
         Side-effect-free: streaming is requested from the client in
         on_source_selected, which the streams controller fires before this
-        method on the actual stream request (never on queue preload).
+        method on every stream request. Waits
+        for the selected source's first audio to declare its own format.
         """
         client = self._get_client(item_id)
         if client is None or not await self._is_selectable(client):
             raise MediaNotFoundError(f"Unknown or unavailable Sendspin source: {item_id}")
+        audio_format = OUTPUT_FORMAT
+        if (session := self._get_session(item_id)) is not None:
+            # A source that never starts fails in get_audio_stream with a translated error.
+            with suppress(TimeoutError):
+                async with asyncio.timeout(COLD_START_TIMEOUT_S):
+                    await session.pcm_received.wait()
+            audio_format = session.output_format or OUTPUT_FORMAT
+        layout = FLAC_ORDER_CHANNEL_LAYOUTS.get(audio_format.channels)
         return StreamDetails(
-            provider=self.instance_id,
+            provider=self.provider.instance_id,
             item_id=item_id,
-            audio_format=OUTPUT_FORMAT,
+            audio_format=audio_format,
             media_type=media_type,
             stream_type=StreamType.CUSTOM,
-            stream_metadata=StreamMetadata(title=self._source_name(item_id)),
+            extra_input_args=["-channel_layout", layout] if layout else [],
         )
 
     async def on_source_selected(
@@ -257,6 +284,7 @@ class SendspinSourceProvider(PluginProvider):
                     state.autostart_queue_session_id = None
                     self._cancel_pending_autostart(source_id, cancel_running=False)
                 else:
+                    autostart_session_id: str | None = None
                     if autostart_queue_id is not None:
                         autostart_session_id = (
                             state.autostart_queue_session_id
@@ -276,7 +304,7 @@ class SendspinSourceProvider(PluginProvider):
                             # published on it while resetting the queue we are preserving
                             await self.mass.players.deselect_source(
                                 autostart_queue_id,
-                                provider_instance_id=self.instance_id,
+                                provider_instance_id=self.provider.instance_id,
                                 source_id=source_id,
                                 playback_session_id=autostart_session_id,
                             )
@@ -338,11 +366,9 @@ class SendspinSourceProvider(PluginProvider):
             state.suppressed_autostart_claim = None
             self._drop_empty_client_state(source_id, state)
 
-    async def get_audio_stream(
-        self, streamdetails: StreamDetails, seek_position: int = 0
-    ) -> AsyncGenerator[bytes]:
+    async def get_audio_stream(self, streamdetails: StreamDetails) -> AsyncGenerator[bytes]:
         """
-        Yield fixed-format PCM pulled from the source's clock bridge.
+        Yield PCM in the format of ``streamdetails`` pulled from the source's clock bridge.
 
         The pull cadence of this loop is the master clock: the bridge converts
         the client's drifting capture stream to it and pads silence on underrun,
@@ -354,11 +380,19 @@ class SendspinSourceProvider(PluginProvider):
         if session is None:
             raise AudioError(f"Sendspin source is not selected: {streamdetails.item_id}")
         generation = session.generation
+        play_format = streamdetails.audio_format
+        # The player keeps its stream details across pauses, and a source that answered
+        # late got the fallback format, so a running bridge may convert to another format.
+        if session.output_format != play_format:
+            session.output_format = play_format
+            if session.start_event is not None:
+                await self._attach_stream(session, session.start_event)
         await self._await_first_audio(session)
         if self._get_session(session.client_id) is not session or session.generation != generation:
             return
-        frames_per_chunk = OUTPUT_SAMPLE_RATE * CHUNK_DURATION_MS // 1000
-        period = CHUNK_DURATION_MS / 1000
+        frames_per_chunk = play_format.sample_rate * CHUNK_DURATION_MS // 1000
+        # Pace by the frames read, which round down at rates like 44.1 kHz.
+        period = frames_per_chunk / play_format.sample_rate
         loop = self.mass.loop
         next_deadline = loop.time()
         while True:
@@ -386,14 +420,38 @@ class SendspinSourceProvider(PluginProvider):
                 # point would fabricate silence into the timeline, so re-anchor instead.
                 next_deadline = loop.time()
 
-    @property
-    def _sendspin_provider(self) -> SendspinProvider | None:
-        return cast("SendspinProvider | None", self.mass.get_provider("sendspin"))
+    def on_player_config_updated(self, player_id: str) -> None:
+        """
+        Let the input of a player that is playing follow the saved config of that player.
+
+        A device that only captures names its input after its player, which has published
+        its new name by the time the saved config is announced.
+
+        :param player_id: ID of the player whose config was saved.
+        """
+        for client_id, state in self._clients.items():
+            if (
+                state.session is not None
+                and (player := self._client_player(client_id)) is not None
+                and player.player_id == player_id
+            ):
+                self.on_client_config_updated(client_id)
+
+    def on_client_config_updated(self, client_id: str) -> None:
+        """
+        Let the input of a client that is playing follow its changed settings.
+
+        :param client_id: ID of the Sendspin client whose config changed.
+        """
+        if (session := self._get_session(client_id)) is None or (
+            client := self._get_client(client_id)
+        ) is None:
+            return
+        # the session publishes the source it was selected with, so hand it the new one
+        self.mass.players.audio_sources.refresh(session.owner_player_id, self._audio_source(client))
 
     def _get_client(self, client_id: str) -> SendspinClient | None:
-        if (sendspin := self._sendspin_provider) is None:
-            return None
-        return sendspin.server_api.get_client(client_id)
+        return self.provider.server_api.get_client(client_id)
 
     @staticmethod
     def _get_source_role(client: SendspinClient) -> SourceV1Role | None:
@@ -401,15 +459,16 @@ class SendspinSourceProvider(PluginProvider):
         return cast("SourceV1Role", roles[0]) if roles else None
 
     def _audio_source(self, client: SendspinClient) -> AudioSource:
+        player = self._client_player(client.client_id)
         return AudioSource(
             item_id=client.client_id,
-            provider=self.instance_id,
+            provider=self.provider.instance_id,
             name=self._source_name(client.client_id),
             provider_mappings={
                 ProviderMapping(
                     item_id=client.client_id,
-                    provider_domain=self.domain,
-                    provider_instance=self.instance_id,
+                    provider_domain=self.provider.domain,
+                    provider_instance=self.provider.instance_id,
                     audio_format=OUTPUT_FORMAT,
                 )
             },
@@ -419,7 +478,22 @@ class SendspinSourceProvider(PluginProvider):
             exclusive=True,
             allow_external_trigger=True,
             can_initiate=True,
+            # the client does not say which kind of input it is, so the user decides per device
+            allow_audio_analysis=self._protocol_config_value(
+                client.client_id, CONF_ALLOW_AUDIO_ANALYSIS, True
+            ),
+            # the player the client's protocol is attached to, as after an unlink the protocol
+            # keeps the id of its former player; the protocol itself while it is on no player
+            owner_player_id=player.player_id if player is not None else client.client_id,
         )
+
+    def _protocol_config_value[T: ConfigValueType](self, client_id: str, key: str, default: T) -> T:
+        """Return a value of the config of the client's Sendspin player."""
+        # Config entry defaults are not persisted until the user saves the page, so the
+        # config the client's protocol holds answers with its default.
+        if (protocol := self.mass.players.get_protocol(client_id)) is not None:
+            return protocol.get_config_value(key, default)
+        return self.mass.config.get_protocol_value(client_id, key, default)
 
     async def _is_selectable(self, client: SendspinClient) -> bool:
         return self._get_source_role(client) is not None or await self._can_reclaim(client)
@@ -432,14 +506,12 @@ class SendspinSourceProvider(PluginProvider):
         if "source" not in {role_family(role_id) for role_id in client.negotiated_role_ids}:
             return False
         # Only a device this server dialed can be dialed again to take it over.
-        if (sendspin := self._sendspin_provider) is None or (
-            sendspin.server_api.get_client_url(client.client_id) is None
-        ):
+        if self.provider.server_api.get_client_url(client.client_id) is None:
             return False
-        store = sendspin.server_api.pairing_store
+        store = self.provider.server_api.pairing_store
         if await store.record_by_client_id(client.client_id) is not None:
             return True
-        trusted = await store.trusted_unpaired(client.client_id)
+        trusted = await store.unpaired_approval(client.client_id)
         return trusted is not None and "source" in trusted.approved_roles
 
     def _request_reclaim(self, client_id: str, playback_session_id: str | None) -> bool:
@@ -448,9 +520,7 @@ class SendspinSourceProvider(PluginProvider):
             and self._released_playback_sessions.get(client_id) == playback_session_id
         ):
             return False
-        if (
-            sendspin := self._sendspin_provider
-        ) is None or not sendspin.server_api.request_client_playback_connection(client_id):
+        if not self.provider.server_api.request_client_playback_connection(client_id):
             return False
         self.logger.info("Taking Sendspin source %s over from another server", client_id)
         return True
@@ -471,7 +541,7 @@ class SendspinSourceProvider(PluginProvider):
             raise AudioError(
                 f"Sendspin source {session.client_id} did not start streaming",
                 translation_key="no_audio",
-                translation_owner=self.translation_owner,
+                translation_owner=self.provider.translation_owner,
                 translation_args=[self._device_name(session.client_id)],
             ) from None
 
@@ -517,9 +587,9 @@ class SendspinSourceProvider(PluginProvider):
         role.request_start()
 
     def _refresh_player_listing(self, client_id: str) -> None:
-        """Rebuild the source list of the visible player that lists this client's line-in."""
-        if (player := self.mass.players.get_player(client_id)) is not None:
-            self.mass.players.trigger_player_update(player.protocol_parent_id or client_id)
+        """Rebuild the source list of the player that lists this client's line-in."""
+        if (player := self._client_player(client_id)) is not None:
+            self.mass.players.trigger_player_update(player.player_id)
 
     def _watch_client(self, client: SendspinClient) -> None:
         """Subscribe to a source client's events, for signal presence while idle."""
@@ -637,7 +707,7 @@ class SendspinSourceProvider(PluginProvider):
             # Queue stop also cancels pending preload and enqueue timers.
             await self.mass.players.deselect_source(
                 session.owner_player_id,
-                provider_instance_id=self.instance_id,
+                provider_instance_id=self.provider.instance_id,
                 source_id=session.client_id,
                 playback_session_id=session.playback_session_id,
             )
@@ -653,22 +723,24 @@ class SendspinSourceProvider(PluginProvider):
 
         :param player_id: The player to read the session of.
         """
-        if (session := self.mass.players.get_audio_source_session(player_id)) is not None:
+        if (session := self.mass.players.audio_sources.get(player_id)) is not None:
             return session.playback_session_id
         return self.mass.player_queues.queue_data(player_id).session_id
 
     async def _resolve_autostart_target(self, client_id: str) -> tuple[str, str] | None:
         """Return the queue id and source uri to autostart, if the source is configured."""
-        # Config entry defaults are not persisted until the user saves the page.
-        target_player_id = await self.mass.config.get_player_config_value(
-            client_id, CONF_SOURCE_AUTOSTART_TARGET, default=SOURCE_AUTOSTART_OFF
+        # the client of a disabled player offers no source to start
+        if not self.mass.players.wants_protocol(client_id):
+            return None
+        target_player_id = self._protocol_config_value(
+            client_id, CONF_SOURCE_AUTOSTART_TARGET, SOURCE_AUTOSTART_OFF
         )
         if not target_player_id or target_player_id == SOURCE_AUTOSTART_OFF:
             return None
-        player = self.mass.players.get_player(target_player_id)
+        player = get_available_player(self.mass, target_player_id)
         if player is None:
             self.logger.warning(
-                "Autostart target %s for Sendspin source %s no longer exists",
+                "Autostart target %s for Sendspin source %s is not available",
                 target_player_id,
                 client_id,
             )
@@ -682,9 +754,9 @@ class SendspinSourceProvider(PluginProvider):
         target_id = (
             queue.queue_id
             if queue
-            else (player.state.synced_to or player.state.active_group or player.player_id)
+            else (player.synced_to or player.active_group or player.player_id)
         )
-        return target_id, create_uri(MediaType.AUDIO_SOURCE, self.instance_id, client_id)
+        return target_id, create_uri(MediaType.AUDIO_SOURCE, self.provider.instance_id, client_id)
 
     async def _attach_stream(
         self, session: _SourceSession, event: SourceStreamStartedEvent
@@ -694,22 +766,29 @@ class SendspinSourceProvider(PluginProvider):
             return
         if session.ingest_task is not None:
             session.ingest_task.cancel()
-        # Provider options are unresolved when the instance first loads.
-        target_latency = (
-            cast("int | None", self.config.get_value(CONF_TARGET_LATENCY))
-            or DEFAULT_TARGET_LATENCY_MS
-        )
-        session.bridge = self._create_bridge(event.audio_format, target_latency)
+        session.start_event = event
+        if session.output_format is None:
+            session.output_format = AudioFormat(
+                content_type=ContentType.from_bit_depth(event.audio_format.bit_depth),
+                sample_rate=event.audio_format.sample_rate,
+                bit_depth=event.audio_format.bit_depth,
+                channels=event.audio_format.channels,
+            )
+        session.bridge = self._create_bridge(event.audio_format, session.output_format)
         session.last_pcm_monotonic = time.monotonic()
         session.ingest_task = self.mass.create_task(self._ingest(session, event.handle))
 
     def _create_bridge(
-        self, input_format: SendspinAudioFormat, target_latency_ms: int
+        self, input_format: SendspinAudioFormat, output_format: AudioFormat
     ) -> SourceBridge:
         return AsrcSourceBridge(
             input_format=input_format,
-            output_format=BRIDGE_OUTPUT_FORMAT,
-            target_latency_ms=target_latency_ms,
+            output_format=SendspinAudioFormat(
+                sample_rate=output_format.sample_rate,
+                bit_depth=output_format.bit_depth,
+                channels=output_format.channels,
+            ),
+            target_latency_ms=TARGET_LATENCY_MS,
         )
 
     async def _ingest(self, session: _SourceSession, handle: SourceStream) -> None:
@@ -779,23 +858,34 @@ class SendspinSourceProvider(PluginProvider):
             self.mass.cancel_task(task_id)
 
     def _source_name(self, client_id: str) -> str:
-        return f"{self.name} ({self._device_name(client_id)})"
+        """Return the name of the input, or that of its player for a device that only captures."""
+        return self._input_name(client_id) or self._device_name(client_id)
+
+    def _input_name(self, client_id: str) -> str | None:
+        """Return the name the user gave the input, or None for a device that only captures."""
+        client = self._get_client(client_id)
+        if client is None or "player" not in {
+            role_family(role_id) for role_id in client.negotiated_role_ids
+        }:
+            return None
+        return self._protocol_config_value(client_id, CONF_SOURCE_NAME, DEFAULT_SOURCE_NAME)
 
     def _device_name(self, client_id: str) -> str:
         """Return the name of the player the user sees for this client."""
-        if (player := self.mass.players.get_player(client_id)) is not None:
-            if player.protocol_parent_id and (
-                parent := self.mass.players.get_player(player.protocol_parent_id)
-            ):
-                player = parent
-            return player.display_name
+        if (player := self._client_player(client_id)) is not None:
+            return player.name
         # Fall back to the device's own name while it has no registered player.
         client = self._get_client(client_id)
         info = client.info_or_none if client else None
         return info.name if info else client_id
 
+    def _client_player(self, client_id: str) -> Player | None:
+        """Return the player the Sendspin protocol of a client is attached to, if any."""
+        protocol = self.mass.players.get_protocol(client_id)
+        return protocol.player if protocol is not None else None
+
     def _autostart_timer_id(self, client_id: str) -> str:
-        return f"{self.instance_id}_autostart_{client_id}"
+        return f"{self.provider.instance_id}_autostart_{client_id}"
 
     def _autostop_timer_id(self, client_id: str) -> str:
-        return f"{self.instance_id}_autostop_{client_id}"
+        return f"{self.provider.instance_id}_autostop_{client_id}"

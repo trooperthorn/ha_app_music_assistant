@@ -19,11 +19,12 @@ from music_assistant_models.unique_list import UniqueList
 # on the serialized dict, so clients can build the imageproxy URL by appending
 # the id to their own connection's base URL — no need to construct the long
 # legacy `/imageproxy?provider=…&path=…` form themselves. The resolver receives
-# (provider, path) and must return an opaque, server-defined image id that is
+# (provider, path) and returns an opaque, server-defined image id, or None when the
+# server cannot serve that image (`proxy_id` then stays None). The id is
 # safe to embed directly as a single URL path segment (URL-safe, no `/`, `?`,
 # `#`, or whitespace), so clients can build `<api_base>/imageproxy/<proxy_id>`
 # without any extra escaping.
-IMAGE_PROXY_ID_RESOLVER: ContextVar[Callable[[str, str], str] | None] = ContextVar(
+IMAGE_PROXY_ID_RESOLVER: ContextVar[Callable[[str, str], str | None] | None] = ContextVar(
     "image_proxy_id_resolver", default=None
 )
 
@@ -116,6 +117,17 @@ class MediaItemChapter(DataClassDictMixin):
 
 
 @dataclass(frozen=True, kw_only=True)
+class MediaItemBookmark(DataClassDictMixin):
+    """Model for a user's bookmark on one provider copy of a MediaItem."""
+
+    name: str
+    start: float
+    provider_instance: str
+    item_id: str
+    stored_by_music_assistant: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
 class MediaItemTranscriptCue(DataClassDictMixin):
     """Model for a single timed cue of a MediaItem's transcript."""
 
@@ -161,6 +173,8 @@ class AudioMetadata(DataClassDictMixin):
 
     bpm: float | None = None  # beats per minute
     musical_key: str | None = None  # pitch class plus mode, e.g. "F# minor"
+    camelot_key: str | None = None  # Camelot wheel notation of musical_key, e.g. "11A"
+    energy_level: int | None = None  # perceived energy on a 1-10 scale
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -214,6 +228,9 @@ class MediaItemMetadata(DataClassDictMixin):
     collections: UniqueList[MediaItemCollection] | None = None
     # last_refresh: timestamp the (full) metadata was last collected
     last_refresh: int | None = None
+    # last_musicbrainz_lookup: timestamp the item was last looked up on MusicBrainz,
+    # set on every attempt, so an item MusicBrainz does not know is not retried endlessly
+    last_musicbrainz_lookup: int | None = None
 
     def update(
         self,
@@ -233,7 +250,8 @@ class MediaItemMetadata(DataClassDictMixin):
         for fld in fields(self):
             if fld.name in ("description", "description_language"):
                 continue
-            new_val = getattr(new_values, fld.name)
+            # a subclass, such as MediaCollectionMetadata, may have fields new_values lacks
+            new_val = getattr(new_values, fld.name, None)
             if new_val is None:
                 continue
             cur_val = getattr(self, fld.name)
@@ -243,13 +261,14 @@ class MediaItemMetadata(DataClassDictMixin):
             elif isinstance(cur_val, set) and isinstance(new_val, set | list | tuple):
                 cur_val.update(new_val)
             # some fields are always allowed to be overwritten
-            # (such as popularity and last_refresh)
+            # (such as popularity and the refresh/lookup timestamps)
             elif (
                 new_val
                 and fld.name
                 in (
                     "popularity",
                     "last_refresh",
+                    "last_musicbrainz_lookup",
                 )
             ) or cur_val is None:
                 setattr(self, fld.name, new_val)
@@ -260,3 +279,18 @@ class MediaItemMetadata(DataClassDictMixin):
         if not self.images:
             self.images = UniqueList()
         self.images.append(image)
+
+
+@dataclass(kw_only=True)
+class MediaCollectionMetadata(MediaItemMetadata):
+    """
+    Model for a MediaCollection's metadata.
+
+    Computed over all items of the collection, so it stays the same when the collection
+    holds a filtered subset of them. A field is None when unknown.
+    """
+
+    total_items: int | None = None
+    duration: float | None = None
+    fully_played: bool | None = None
+    in_progress: bool | None = None

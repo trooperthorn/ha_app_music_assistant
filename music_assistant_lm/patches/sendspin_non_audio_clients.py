@@ -1,4 +1,16 @@
-"""Keep non-audio Sendspin roles out of the audio-player path."""
+"""Keep unknown Sendspin roles out of the audio-player path and mark browser displays.
+
+Server 2.11.1 classifies artwork, color and controller-only clients itself
+(display, light and controller players), which the earlier form of this patch
+had to add. Two things remain the fork's own:
+
+- a client that negotiated none of the known role families still falls
+  through to an audio SendspinPlayer upstream; here it becomes a non-audio
+  player with no features, so it can never be offered as an audio destination;
+- a browser "Music Assistant Display" client is paired through the web-player
+  endpoint, which refuses a player that is not marked as a web player, and
+  the server's own heuristic for that lives on the audio player class only.
+"""
 
 from __future__ import annotations
 
@@ -9,64 +21,32 @@ MARKER = "# trooperthorn: classify non-audio Sendspin clients"
 MODULE = "music_assistant.providers.sendspin.provider"
 
 ANCHOR = (
-    '        has_player_role = "player" in negotiated_families\n'
-    '        has_metadata_role = "metadata" in negotiated_families\n'
-    '        has_visualizer_role = "visualizer" in negotiated_families\n'
-    "\n"
-    "        if has_player_role:\n"
-)
-REPLACEMENT = (
-    '        has_player_role = "player" in negotiated_families\n'
-    '        has_metadata_role = "metadata" in negotiated_families\n'
-    '        has_visualizer_role = "visualizer" in negotiated_families\n'
-    f"        {MARKER}\n"
-    '        has_artwork_role = "artwork" in negotiated_families\n'
-    '        has_color_role = "color" in negotiated_families\n'
-    "\n"
-    "        if has_player_role:\n"
-)
-
-BRANCH_ANCHOR = (
-    "        elif has_metadata_role or has_visualizer_role:\n"
-    "            default_type = PlayerType.DISPLAY if has_metadata_role else PlayerType.VISUALIZER\n"
-    "            viz_player = SendspinVisualizerPlayer(self, client_id, initial_hello=initial_hello)\n"
-    "            viz_player._attr_type = bridge_player_type or default_type\n"
-    "            player = viz_player\n"
-)
-BRANCH_REPLACEMENT = (
-    "        elif has_metadata_role or has_visualizer_role or has_artwork_role or has_color_role:\n"
-    "            default_type = (\n"
-    "                PlayerType.DISPLAY if has_metadata_role or has_artwork_role else PlayerType.VISUALIZER\n"
-    "            )\n"
-    "            viz_player = SendspinVisualizerPlayer(self, client_id, initial_hello=initial_hello)\n"
-    "            client_info = initial_hello or sendspin_client.info\n"
-    "            device_info = client_info.device_info\n"
-    "            # The account-bound web pairing endpoint also serves browser displays.\n"
-    "            viz_player.is_web_player = bool(\n"
-    '                device_info and device_info.product_name == "Music Assistant Display"\n'
-    "            )\n"
-    "            if viz_player.is_web_player:\n"
-    "                viz_player._attr_private = True\n"
-    "            viz_player._attr_type = bridge_player_type or default_type\n"
-    "            player = viz_player\n"
-)
-
-FALLBACK_ANCHOR = (
     "        else:\n"
     "            audio_player = SendspinPlayer(self, client_id, initial_hello=initial_hello)\n"
-    "            if isinstance(existing_player, SendspinPlayer):\n"
-    "                audio_player.preserve_control_features_from(existing_player)\n"
+    "            if previous_player is not None:\n"
+    "                audio_player.preserve_control_features_from(previous_player)\n"
     "            player = audio_player\n"
     "\n"
     "        if extra_ids:\n"
 )
-FALLBACK_REPLACEMENT = (
+REPLACEMENT = (
     "        else:\n"
-    "            # Controller-only or unknown roles must never create an audio destination.\n"
-    "            controller = SendspinVisualizerPlayer(self, client_id, initial_hello=initial_hello)\n"
-    "            controller._attr_type = bridge_player_type or PlayerType.DISPLAY\n"
-    "            controller._attr_supported_features = set()\n"
-    "            player = controller\n"
+    f"            {MARKER}\n"
+    "            # Unknown roles must never create an audio destination.\n"
+    "            unknown = SendspinVisualizerPlayer(self, client_id, initial_hello=initial_hello)\n"
+    "            unknown._attr_type = bridge_player_type or PlayerType.DISPLAY\n"
+    "            unknown._attr_supported_features = set()\n"
+    "            player = unknown\n"
+    "\n"
+    "        if isinstance(player, SendspinVisualizerPlayer):\n"
+    "            client_info = initial_hello or sendspin_client.info\n"
+    "            device_info = client_info.device_info\n"
+    "            # The account-bound web pairing endpoint also serves browser displays.\n"
+    "            player.is_web_player = bool(\n"
+    '                device_info and device_info.product_name == "Music Assistant Display"\n'
+    "            )\n"
+    "            if player.is_web_player:\n"
+    "                player._attr_private = True\n"
     "\n"
     "        if extra_ids:\n"
 )
@@ -76,15 +56,10 @@ def apply(source: str) -> str:
     """Patch the pinned provider once, failing closed on upstream drift."""
     if MARKER in source:
         return source
-    for anchor, replacement in (
-        (ANCHOR, REPLACEMENT),
-        (BRANCH_ANCHOR, BRANCH_REPLACEMENT),
-        (FALLBACK_ANCHOR, FALLBACK_REPLACEMENT),
-    ):
-        count = source.count(anchor)
-        if count != 1:
-            raise SystemExit(f"Sendspin non-audio anchor found {count} times, expected once")
-        source = source.replace(anchor, replacement, 1)
+    count = source.count(ANCHOR)
+    if count != 1:
+        raise SystemExit(f"Sendspin non-audio anchor found {count} times, expected once")
+    source = source.replace(ANCHOR, REPLACEMENT, 1)
     compile(source, MODULE, "exec")
     return source
 

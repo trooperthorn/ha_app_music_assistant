@@ -14,9 +14,9 @@ ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / "music_assistant_lm" / "patches"))
 import artist_bio_provenance as bio  # noqa: E402
 
-MODEL = ROOT / "tests" / "fixtures" / "music_assistant_models_metadata_1_1_205.py"
-ENRICHMENT = ROOT / "tests" / "fixtures" / "metadata_enrichment_2_10_15.py"
-ARTISTS = ROOT / "tests" / "fixtures" / "artists_2_10_15.py"
+MODEL = ROOT / "tests" / "fixtures" / "music_assistant_models_metadata_1_1_264.py"
+ENRICHMENT = ROOT / "tests" / "fixtures" / "metadata_enrichment_2_11_1.py"
+ARTISTS = ROOT / "tests" / "fixtures" / "artists_2_11_1.py"
 
 
 def _selector(source: str):

@@ -184,6 +184,15 @@ def test_server_frontend_pin_extracts_the_version(monkeypatch: pytest.MonkeyPatc
     assert sync.server_frontend_pin("2.10.3") == "2.17.297"
 
 
+def test_server_frontend_pin_reads_the_release_wheel_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    pyproject = (
+        'dependencies = [\n  "music-assistant-frontend @ https://github.com/music-assistant/frontend/releases/'
+        'download/2.17.405.post1/music_assistant_frontend-2.17.405.post1-py3-none-any.whl#sha256=dd8b",\n]\n'
+    )
+    monkeypatch.setattr(sync, "fetch", lambda url, **kw: pyproject)
+    assert sync.server_frontend_pin("2.11.1") == "2.17.405.post1"
+
+
 def test_latest_release_uses_version_order_not_github_creation_order(monkeypatch: pytest.MonkeyPatch) -> None:
     releases = [
         {"tag_name": "v2026.09.20.9", "draft": False, "prerelease": False},
@@ -210,7 +219,7 @@ def test_server_frontend_pin_ignores_a_non_version_specifier(monkeypatch: pytest
 def test_dockerfile_records_what_the_server_expects() -> None:
     dockerfile = (Path(__file__).resolve().parents[1] / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
     recorded = sync.read_args(dockerfile)["SERVER_EXPECTS_FRONTEND"]
-    assert re.match(r"^[0-9]+\.[0-9]+\.[0-9]+$", recorded), recorded
+    assert re.match(r"^[0-9]+\.[0-9]+\.[0-9]+(\.post[0-9]+)?$", recorded), recorded
 
 
 WHEEL_BYTES = b"wheel bytes"

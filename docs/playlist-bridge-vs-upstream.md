@@ -1,5 +1,18 @@
 # playlist_bridge vs upstream #5989
 
+**Status at the 2.11.1 pin (2026-12-20): migration retired, archival kept.**
+The review this document asked for was done against the 2.11.1 source. The
+server's `migrate_playlist` still carries every guard listed below, except
+that it no longer rejects a destination name with `is_safe_name` (the helper
+is gone); the builtin provider derives the file name with
+`sanitize_playlist_filename` instead. The fork's own migration code was
+removed from the plugin. `playlist_bridge/migrate_playlist` remains as a
+forwarder to `music/playlists/migrate_playlist`, so released fork frontends
+keep working and `match_policy` is honoured for the first time; remove it
+once `HA_int_MA-UI` calls the server command directly (step 2 below).
+`playlist_bridge/archive_playlists` is unchanged. The rest of this document
+is the comparison as written for the 2.10.x line.
+
 Retirement must be split by responsibility. At the 2.11 boundary, verify migration
 parity and move frontend migration calls to the supported upstream command. Do not
 remove archival merely because upstream gained playlist migration. The bridge's

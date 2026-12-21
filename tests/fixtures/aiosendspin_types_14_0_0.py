@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Final
 
 from mashumaro.types import Discriminator
@@ -128,12 +128,7 @@ class BinaryMessageType(Enum):
 
     # Visualizer role (bits 00010xxx, IDs 16-23):
     VISUALIZATION_LOUDNESS = 16
-    """Loudness frame (Visualizer role, slot 0). Also reused for the legacy
-    `visualizer@_draft_r1` `VISUALIZATION_DATA` blob — same wire byte, the
-    negotiated role's `get_binary_handling` selects the framing."""
-    # DEPRECATED(spec-pr-86): remove in aiosendspin <version>
-    VISUALIZATION_DATA = 16  # noqa: PIE796
-    """Alias of `VISUALIZATION_LOUDNESS` for the legacy draft_r1 wire."""
+    """Loudness frame (Visualizer role, slot 0)."""
     VISUALIZATION_BEAT = 17
     """Musical beat event (Visualizer role, slot 1)."""
     VISUALIZATION_F_PEAK = 18
@@ -174,7 +169,6 @@ class PlaybackStateType(Enum):
     """Enum for Playback States."""
 
     PLAYING = "playing"
-    PAUSED = "paused"
     STOPPED = "stopped"
 
 
@@ -192,9 +186,48 @@ class PlayerCommand(Enum):
     VOLUME = "volume"
     MUTE = "mute"
     SET_OUTPUT_DELAY = "set_output_delay"
+    SET_MULTICHANNEL_GROUP = "set_multichannel_group"
     # DEPRECATED(spec-pr-164): remove in aiosendspin <version>
     # Removed from the spec, still served to clients that declare it.
     SET_STATIC_DELAY = "set_static_delay"
+
+
+class SpeakerChannel(StrEnum):
+    """Channels the spec names for a speaker in a multichannel group.
+
+    A `channel` may also hold a name a newer spec adds, which is kept as it is.
+    """
+
+    FRONT_LEFT = "front_left"
+    FRONT_RIGHT = "front_right"
+    FRONT_CENTER = "front_center"
+    LFE = "lfe"
+    BACK_LEFT = "back_left"
+    BACK_RIGHT = "back_right"
+    FRONT_LEFT_OF_CENTER = "front_left_of_center"
+    FRONT_RIGHT_OF_CENTER = "front_right_of_center"
+    BACK_CENTER = "back_center"
+    SIDE_LEFT = "side_left"
+    SIDE_RIGHT = "side_right"
+    TOP_CENTER = "top_center"
+    TOP_FRONT_LEFT = "top_front_left"
+    TOP_FRONT_CENTER = "top_front_center"
+    TOP_FRONT_RIGHT = "top_front_right"
+    TOP_REAR_LEFT = "top_rear_left"
+    TOP_REAR_CENTER = "top_rear_center"
+    TOP_REAR_RIGHT = "top_rear_right"
+
+
+class ClientLevelCommand(Enum):
+    """Enum for client-level commands, which apply to the client whatever its roles."""
+
+    SET_NAME = "set_name"
+
+
+class SourceCommand(Enum):
+    """Enum for the commands a source lists in supported_commands, besides start and stop."""
+
+    SET_NAME = "set_name"
 
 
 class MediaCommand(Enum):
@@ -238,20 +271,6 @@ class ArtworkSource(Enum):
     """No artwork - channel disabled."""
 
 
-class ConnectionReason(Enum):
-    """Reason for server connection (multi-server support)."""
-
-    DISCOVERY = "discovery"
-    """Server is connecting for general availability (e.g., initial discovery, reconnection)."""
-    PAIRING = "pairing"
-    """Server is performing a pairing handshake."""
-    PLAYBACK = "playback"
-    """Server needs client for active or upcoming playback."""
-    # DEPRECATED(spec-pr-183): remove in aiosendspin <version>
-    MANAGEMENT = "management"
-    """Server is opening a dedicated management session (deprecated)."""
-
-
 class Activity(Enum):
     """A currently-active purpose on a connection, declared in server/activate."""
 
@@ -259,9 +278,6 @@ class Activity(Enum):
     """Active or upcoming playback."""
     PAIRING = "pairing"
     """A pairing exchange."""
-    # DEPRECATED(spec-pr-183): remove in aiosendspin <version>
-    MANAGEMENT = "management"
-    """A dedicated management session (deprecated)."""
 
 
 class GoodbyeReason(Enum):
@@ -327,18 +343,6 @@ class ServerErrorReason(Enum):
 
 # The sender closes the connection after these abort reasons; every other reason keeps it open.
 CLOSING_ABORT_REASONS: frozenset[PairAbortReason] = frozenset({PairAbortReason.CONCURRENT_ATTEMPT})
-
-
-# DEPRECATED(spec-pr-183): remove in aiosendspin <version>
-class ManagementResult(Enum):
-    """Result code carried by management/result."""
-
-    OK = "ok"
-    PERMISSION_DENIED = "permission_denied"
-    ALREADY_EXISTS = "already_exists"
-    INVALID = "invalid"
-    NOT_FOUND = "not_found"
-    STORAGE_EXHAUSTED = "storage_exhausted"
 
 
 # Role ID helpers for spec-compliant role negotiation
