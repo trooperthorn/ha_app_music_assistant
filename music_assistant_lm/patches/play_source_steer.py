@@ -6,7 +6,7 @@ the stream is then taken from whichever of the item's providers reports the
 best quality (the playback user's provider filter being the only steer). A
 track that is both on Spotify and on disk streams from Spotify however the
 user found it, including from the fork frontend's Filesystem listing, which
-is what put Spotify over its request budget. This script edits two installed
+is what put Spotify over its request budget. This script edits four installed
 modules at image build time:
 
 - ``player_queues/queue_loader.py``: when an item handed to ``play_media``
@@ -18,12 +18,15 @@ modules at image build time:
   the stream comes from it when it can serve the item and falls back to the
   others otherwise. The pin holds against per-track quality ranking and
   quality upgrades, as the server's own pin does for an audiobook.
+- ``player_queues/helpers.py`` and ``providers/builtin``: the local-only marker
+  of a playlist entry (below) reaches the queue item of that entry.
 
 An explicit local-only request prefixes that same uri with ``local-only:``.
 For a builtin M3U, which reconstructs media items instead of returning its raw
 path, the equivalent entry directive is
-``#EXTPROV:local_only||<provider-instance>``. The marker is consumed before
-queue resolution. The queue item then also carries
+``#EXTPROV:local_only||<provider-instance>``. It stays on the track as a mapping no
+provider serves, and whatever puts that track on a queue (playing the playlist,
+autoplay, a dynamic refill) reads it there. The queue item then also carries
 ``extra_attributes["strict_provider"]``. The provider must be loaded,
 available, and non-streaming; selection and capacity retries may not widen
 outside that provider instance or domain.
@@ -34,7 +37,7 @@ fails loudly when an anchor is gone, so a server release that reshapes either
 module breaks the image build (and the sync pull request) instead of silently
 shipping without the feature. Running it twice is a no-op.
 
-Usage: ``python play_source_steer.py [queue_loader.py streams/audio.py]``.
+Usage: ``python play_source_steer.py [queue_loader.py streams/audio.py helpers.py builtin/__init__.py]``.
 Without paths the installed modules are located through ``importlib``.
 """
 
@@ -47,6 +50,8 @@ MARKER = "# trooperthorn: play_source_steer"
 
 QUEUE_LOADER = "music_assistant.controllers.player_queues.queue_loader"
 STREAMS_AUDIO = "music_assistant.controllers.streams.audio"
+QUEUE_HELPERS = "music_assistant.controllers.player_queues.helpers"
+BUILTIN = "music_assistant.providers.builtin"
 
 EDITS: dict[str, list[tuple[str, str]]] = {
     QUEUE_LOADER: [
@@ -281,6 +286,44 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             "        match_pending = (\n"
             f"            not strict_provider  {MARKER}\n"
             "            and allow_provider_match\n",
+        ),
+    ],
+    QUEUE_HELPERS: [
+        # every queue item is built here, whichever way its track was resolved
+        (
+            "    queue_item.userid = userid\n",
+            "    queue_item.userid = userid\n"
+            f"    # the one local source a playlist entry may play from  {MARKER}\n"
+            "    if markers := [\n"
+            "        mapping\n"
+            '        for mapping in getattr(media_item, "provider_mappings", ())\n'
+            '        if mapping.provider_domain == "local_only"\n'
+            "    ]:\n"
+            "        # a marker that names no single source matches no provider, so the play is refused\n"
+            '        source = (markers[0].item_id if len(markers) == 1 else "") or "local_only"\n'
+            '        queue_item.extra_attributes["preferred_provider"] = source\n'
+            '        queue_item.extra_attributes["strict_provider"] = source\n',
+        ),
+    ],
+    BUILTIN: [
+        # an entry whose sources are all away is looked up in the library, whose item has the
+        # streaming copies and not the marker
+        (
+            "        if any(pm.available for pm in media_item.provider_mappings):\n"
+            "            return media_item\n",
+            f"        # a local-only entry stays as it is, also while its source is away  {MARKER}\n"
+            '        if any(p.domain == "local_only" for p in item.providers):\n'
+            "            return media_item\n"
+            "        if any(pm.available for pm in media_item.provider_mappings):\n"
+            "            return media_item\n",
+        ),
+        # the repair at startup takes the sources of a bare entry from its library item
+        (
+            "                        item.providers = enriched.providers\n",
+            "                        item.providers = [\n"
+            '                            *(p for p in item.providers if p.domain == "local_only"),\n'
+            "                            *enriched.providers,\n"
+            "                        ]\n",
         ),
     ],
 }

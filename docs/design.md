@@ -88,9 +88,11 @@ Anchor patches:
   one source.
   A caller that requires local playback prefixes a direct play uri with
   `local-only:`. A builtin M3U entry uses
-  `#EXTPROV:local_only||<provider-instance>` because server 2.10.4 parses the
-  raw path but reconstructs playlist tracks from their provider mappings,
-  so a path prefix alone is not preserved into queue loading. Both forms set
+  `#EXTPROV:local_only||<provider-instance>` next to the `#EXTPROV` line of its
+  local copy, because the server reconstructs playlist tracks from those
+  lines, so a path prefix alone is not preserved into queue loading. The
+  marker stays on the track and is read where queue items are built, so it
+  holds however the track is queued, also while its source is away. Both forms set
   `extra_attributes.strict_provider` on the resulting queue item. The named
   provider must be loaded, available, and non-streaming; initial selection,
   cached details, and capacity retries stay inside that instance/domain, and
@@ -132,7 +134,9 @@ Anchor patches:
   pending play request promptly. It suppresses duplicate events and does not
   expose receiver log text.
 - `sendspin_timing_status.py`: copies only client-reported output delay,
-  startup lead, and minimum buffer values to the Sendspin player's event state.
+  startup lead, and minimum buffer values to the Sendspin protocol's attributes,
+  and adds those of a Sendspin client riding on another protocol (the Cast
+  receiver app) to the attributes its player publishes.
   Missing reports remain unknown, and a replacement connection clears old
   reports rather than treating a saved configuration value as an acknowledgement.
 - `sendspin_discovery_status.py`: adds an admin-scoped, read-only

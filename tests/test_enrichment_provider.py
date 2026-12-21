@@ -1655,6 +1655,17 @@ def test_prefer_local_and_prefer_spotify_report_explicit_fallback(plugin):
     assert spotify_preview["rows"][0]["fallback"] is None
 
 
+def _as_the_server_writes_it(m3u):
+    """Return the text with every #EXTPROV line in the seven-field form the server saves."""
+    lines = []
+    for line in m3u.splitlines():
+        if line.startswith("#EXTPROV:"):
+            domain, item_id, *instance = line.removeprefix("#EXTPROV:").split("||")
+            line = f"#EXTPROV:{domain}||{item_id}||{instance[0] if instance else ''}||||0||0||0"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def test_local_only_apply_writes_verified_strict_provider_sentinels(plugin):
     version_id = _match_fixture(plugin)
     review = asyncio.run(plugin.provider.match_review(version_id, limit=1))
@@ -1671,8 +1682,12 @@ def test_local_only_apply_writes_verified_strict_provider_sentinels(plugin):
 
     async def import_playlist(m3u, *, library_matching):
         assert library_matching is False
-        assert m3u.count(f"#EXTPROV:local_only||{local_instance}") == 2
-        builtin._read_m3u_file.return_value = m3u
+        assert m3u.count(f"#EXTPROV:local_only||{local_instance}\n") == 2
+        # the marker alone would leave the entry without a playable source
+        item_id = candidate["asset"]["locations"][0]["item_id"]
+        domain = local_instance.split("--", 1)[0]
+        assert m3u.count(f"#EXTPROV:{domain}||{item_id}||{local_instance}\n") == 2
+        builtin._read_m3u_file.return_value = _as_the_server_writes_it(m3u)
         return destination
 
     plugin.provider.mass.music.providers.append(builtin)

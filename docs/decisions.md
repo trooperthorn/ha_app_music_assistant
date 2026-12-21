@@ -28,7 +28,8 @@ Done here:
   unknown-role fallback and the browser display marking. Controller-only
   clients now get upstream's `CONTROLLER` type with `SET_MEMBERS`, not the
   fork's featureless display.
-- `sendspin_availability` and `sendspin_timing_status` apply unchanged.
+- `sendspin_availability` applies unchanged; `sendspin_timing_status` did too,
+  but no longer had its effect (stage 4).
 - `playlist_bridge` lost its migration (see
   [playlist-bridge-vs-upstream.md](playlist-bridge-vs-upstream.md)); the
   version tripwire that demanded this review is removed with it.
@@ -100,14 +101,39 @@ code.
   guests. Before 2.11 playlists had no owner. The plugin's direct M3U
   rewrite does not go through 2.11's `check_edit_allowed`.
 
+Stage 4, 2026-12-21, closed two items stages 1 to 3 had left open. Both were
+checked against the modules inside the pinned server image, not only fixtures.
+
+- `sendspin_timing_status`: a Cast bridge reports its timing on its own
+  Sendspin protocol, and 2.11 publishes the device protocol's attributes
+  only. `Player._extra_attributes` now adds the timing keys of the other
+  attached protocols. Reading them there, rather than writing them to the
+  device protocol, means they go when the bridge is detached. The client is
+  also only followed once its protocol is attached, so a value the role
+  already holds by then is taken over, unless it equals the role's default
+  and may never have been reported.
+- Local-only playlists had never worked, on 2.10 either. The marker is on the
+  tracks, but the play request names only the playlist, so nothing read it;
+  2.11 also leaves entries of a builtin playlist unpinned, so the best
+  quality source won. It is now read in `build_queue_item`, which every
+  queued track passes through. Three more defects hid behind that one:
+  - The plugin wrote only the marker. The server takes the `#EXTPROV` lines
+    as all of an entry's sources, so the entry had no playable copy. The
+    local copy is now listed next to the marker.
+  - The server writes `#EXTPROV` back with seven fields, which the plugin's
+    check of the saved file did not accept, so applying a local-only policy
+    always ended as "outcome uncertain". The test's stand-in for the server
+    returned the text unchanged; it now returns the saved form.
+  - The builtin provider swaps an entry whose source is away for its library
+    item, and its startup repair replaces the sources of a bare entry. Both
+    dropped the marker and brought in the streaming copies. Both now keep it.
+
 Still open:
 
 - Library Enrichment has not captured from a live Spotify account on 2.11.1.
-- `sendspin_timing_status` still writes to the Sendspin protocol's
-  `extra_attributes`, which the API serves only when Sendspin is the
-  player's device protocol. Timing of a Cast bridge is no longer visible.
-- Whether builtin M3U playlists still surface `#EXTPROV:local_only||...` as
-  a provider mapping in 2.11.1 was not checked.
+- The startup repair rewrites bare entries, so a playback playlist it has
+  touched no longer matches the digest the plugin stored, and applying again
+  asks to reconcile it. That is as before and applies to every policy.
 - Nothing here has run on a server; the fork frontend is built on an older
   upstream than the 2.17.405.post1 this server expects.
 

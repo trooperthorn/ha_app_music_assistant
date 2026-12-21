@@ -54,6 +54,9 @@ AIOSENDSPIN_TYPES = ROOT / "tests" / "fixtures" / "aiosendspin_types_14_0_0.py"
 AIOSENDSPIN_PLAYER_MODEL = ROOT / "tests" / "fixtures" / "aiosendspin_player_model_14_0_0.py"
 AIOSENDSPIN_CLIENT = ROOT / "tests" / "fixtures" / "aiosendspin_client_14_0_0.py"
 SENDSPIN_PLAYER = ROOT / "tests" / "fixtures" / "sendspin_player_2_11_1.py"
+PLAYER_MODEL = ROOT / "tests" / "fixtures" / "models_player_2_11_1.py"
+QUEUE_HELPERS = ROOT / "tests" / "fixtures" / "player_queues_helpers_2_11_1.py"
+BUILTIN_PROVIDER = ROOT / "tests" / "fixtures" / "builtin_provider_2_11_1.py"
 CHROMECAST_SENDSPIN_BRIDGE = ROOT / "tests" / "fixtures" / "chromecast_sendspin_bridge_2_11_1.py"
 SENDSPIN_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_provider_2_11_1.py"
 SENDSPIN_SOURCE_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_sources_2_11_1.py"
@@ -526,6 +529,77 @@ def test_sendspin_timing_reports_are_observed_not_inferred_from_config() -> None
     assert instance.extra_attributes["sendspin_min_buffer_ms"] == 80
     assert instance.extra_attributes["sendspin_timing_reported_at"] > 0
     assert changes == ["event", "event", "event"]
+
+
+@requires_py314
+def test_sendspin_timing_reported_before_the_protocol_is_attached_is_kept() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    patched = timing.apply(cast_delay.apply(opus.apply(SENDSPIN_PLAYER.read_text(encoding="utf-8"), opus.EDITS[opus.PROVIDER])))
+    player = next(node for node in ast.parse(patched).body if isinstance(node, ast.ClassDef) and node.name == "SendspinPlayer")
+    method = next(node for node in player.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "on_attach")
+    source = "\n".join(f"    {line}" for line in ast.unparse(method).splitlines())
+    namespace = {
+        "time": __import__("time"),
+        "PlayerPersistentState": lambda: SimpleNamespace(output_delay_ms=0, required_lead_time_ms=250, min_buffer_ms=1000),
+    }
+    exec("from __future__ import annotations\nclass Base:\n    async def on_attach(self, player): pass\n", namespace)  # noqa: S102
+    exec("from __future__ import annotations\nclass Protocol(Base):\n" + source, namespace)  # noqa: S102
+    protocol = namespace["Protocol"]()
+    protocol.extra_attributes = {}
+    protocol.stop_taking_volume_reports = lambda: None
+    protocol.control_features_pinned = True
+    protocol._player_role = SimpleNamespace(
+        get_player_volume=lambda: None, get_player_muted=lambda: None, state_supported_commands=[],
+        output_delay_ms=180, required_lead_time_ms=250, min_buffer_ms=400,
+    )
+    asyncio.run(protocol.on_attach(None))
+    reported_at = protocol.extra_attributes.pop("sendspin_timing_reported_at")
+    # the lead time equals the role's default, so nothing says that it was reported
+    assert protocol.extra_attributes == {"sendspin_output_delay_ms": 180, "sendspin_min_buffer_ms": 400}
+    assert reported_at > 0
+
+
+def test_player_publishes_the_timing_of_a_bridge_on_another_protocol() -> None:
+    """A player only publishes its device protocol's attributes; the Cast bridge is not that protocol."""
+    from types import SimpleNamespace
+
+    patched = timing.apply(PLAYER_MODEL.read_text(encoding="utf-8"), timing.PLAYER_MODEL)
+    assert timing.apply(patched, timing.PLAYER_MODEL) == patched
+    with pytest.raises(SystemExit, match="Sendspin timing anchor found 0 times"):
+        timing.apply("class Player: pass", timing.PLAYER_MODEL)
+    player = next(node for node in ast.parse(patched).body if isinstance(node, ast.ClassDef) and node.name == "Player")
+    method = next(node for node in player.body if isinstance(node, ast.FunctionDef) and node.name == "_extra_attributes")
+    source = "\n".join(f"    {line}" for line in ast.unparse(method).splitlines())
+    namespace: dict = {}
+    exec("from __future__ import annotations\nclass Player:\n" + source, namespace)  # noqa: S102
+    cast = SimpleNamespace(extra_attributes={"sendspin_cast_state": "playing"})
+    bridge = SimpleNamespace(extra_attributes={"sendspin_output_delay_ms": 260, "private": "x"})
+    instance = namespace["Player"]()
+    instance.device_protocol = cast
+    instance._protocols = {"cast": cast, "bridge": bridge}
+    assert instance._extra_attributes == {"sendspin_cast_state": "playing", "sendspin_output_delay_ms": 260}
+    # the timing goes with the bridge, and nothing was written to the device protocol
+    del instance._protocols["bridge"]
+    assert instance._extra_attributes == {"sendspin_cast_state": "playing"}
+    instance.device_protocol = None
+    assert instance._extra_attributes == {}
+
+
+@requires_py314
+def test_timing_main_patches_both_files_once(tmp_path: Path) -> None:
+    player = tmp_path / "player.py"
+    model = tmp_path / "model.py"
+    player.write_bytes(SENDSPIN_PLAYER.read_bytes())
+    model.write_bytes(PLAYER_MODEL.read_bytes())
+    assert timing.main(["x", str(player), str(model)]) == 0
+    first = (player.read_bytes(), model.read_bytes())
+    assert all(timing.MARKER.encode() in text for text in first)
+    assert timing.main(["x", str(player), str(model)]) == 0
+    assert (player.read_bytes(), model.read_bytes()) == first
+    with pytest.raises(SystemExit, match="expected no paths or 2"):
+        timing.main(["x", str(player)])
 
 
 def test_sendspin_switch_is_advertised_by_the_pinned_aiosendspin() -> None:
@@ -1096,6 +1170,80 @@ def test_strict_steer_contract_rejects_bad_targets_and_consumes_m3u_marker() -> 
     assert item.provider_mappings == {real}
 
 
+def _extracted(source: str, name: str, namespace: dict, *, cls: str | None = None):
+    """Return one function of a patched module, executed on its own."""
+    scope = ast.parse(source).body
+    if cls is not None:
+        scope = next(node for node in scope if isinstance(node, ast.ClassDef) and node.name == cls).body
+    node = next(n for n in scope if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+    exec("from __future__ import annotations\n" + ast.unparse(node), namespace)  # noqa: S102
+    return namespace[name]
+
+
+def test_steer_local_only_playlist_entries_are_strict_however_they_are_queued() -> None:
+    """The marker is on the tracks of a playlist; the play request itself only names the playlist."""
+    from types import SimpleNamespace
+
+    class QueueItem(SimpleNamespace):
+        @classmethod
+        def from_media_item(cls, queue_id, media_item):
+            return cls(queue_id=queue_id, media_item=media_item, extra_attributes={})
+
+    helpers = steer.apply(QUEUE_HELPERS.read_text(encoding="utf-8"), steer.EDITS[steer.QUEUE_HELPERS])
+    build = _extracted(helpers, "build_queue_item", {"QueueItem": QueueItem, "Track": (), "MediaItemMetadata": object})
+
+    def attributes(*mappings):
+        item = SimpleNamespace(provider_mappings=[SimpleNamespace(provider_domain=d, item_id=i) for d, i in mappings])
+        return build("queue", item, userid=None).extra_attributes
+
+    local = ("filesystem_local", "Music/example.flac")
+    strict = {"preferred_provider": "filesystem_local--abc", "strict_provider": "filesystem_local--abc"}
+    assert attributes(local, ("local_only", "filesystem_local--abc")) == strict
+    assert attributes(local, ("spotify", "1")) == {}
+    assert build("queue", SimpleNamespace(), userid=None).extra_attributes == {}
+    # a marker that names no single source must refuse the play, not widen it
+    refused = {"preferred_provider": "local_only", "strict_provider": "local_only"}
+    assert attributes(local, ("local_only", "")) == refused
+    assert attributes(local, ("local_only", "a"), ("local_only", "b")) == refused
+
+
+@requires_py314
+def test_steer_local_only_entry_is_not_swapped_for_its_library_item() -> None:
+    """With its source away an entry was looked up in the library, whose item has the Spotify copy."""
+    import asyncio
+    from types import SimpleNamespace
+
+    source = steer.apply(BUILTIN_PROVIDER.read_text(encoding="utf-8"), steer.EDITS[steer.BUILTIN])
+    listed = SimpleNamespace(provider_mappings=[SimpleNamespace(available=False)])
+    library_item = object()
+
+    async def get_library_item_by_prov_id(item_id, provider):
+        return library_item
+
+    controller = SimpleNamespace(get_library_item_by_prov_id=get_library_item_by_prov_id)
+    resolve = _extracted(
+        source,
+        "_resolve_playlist_item",
+        {
+            "construct_media_item_from_playlist_item": lambda item, mass: listed,
+            "MediaType": type("MediaType", (str,), {"SOUND_EFFECT": "sound_effect"}),
+            "InvalidDataError": ValueError,
+        },
+        cls="BuiltinProvider",
+    )
+    provider = SimpleNamespace(mass=SimpleNamespace(music=SimpleNamespace(get_controller=lambda media_type: controller)))
+
+    def entry(*domains):
+        providers = [SimpleNamespace(domain=d, item_id="x", instance_id="") for d in domains]
+        return SimpleNamespace(metadata={}, providers=providers)
+
+    assert asyncio.run(resolve(provider, entry("filesystem_local"))) is library_item
+    assert asyncio.run(resolve(provider, entry("local_only", "filesystem_local"))) is listed
+    # nor does the repair at startup drop the marker
+    assert '*(p for p in item.providers if p.domain == "local_only"),' in source
+    assert "item.providers = enriched.providers\n" not in source
+
+
 def test_steer_is_idempotent_and_refuses_a_moved_module() -> None:
     once = steer.apply(QUEUE_LOADER.read_text(encoding="utf-8"), steer.EDITS[steer.QUEUE_LOADER])
     assert steer.apply(once, steer.EDITS[steer.QUEUE_LOADER]) == once
@@ -1104,18 +1252,19 @@ def test_steer_is_idempotent_and_refuses_a_moved_module() -> None:
 
 
 @requires_py314
-def test_steer_main_patches_both_files_once(tmp_path: Path) -> None:
-    loader = tmp_path / "queue_loader.py"
-    audio = tmp_path / "audio.py"
-    loader.write_bytes(QUEUE_LOADER.read_bytes())
-    audio.write_bytes(STREAMS_AUDIO.read_bytes())
-    assert steer.main(["x", str(loader), str(audio)]) == 0
-    first = (loader.read_bytes(), audio.read_bytes())
+def test_steer_main_patches_every_file_once(tmp_path: Path) -> None:
+    paths = []
+    for fixture in (QUEUE_LOADER, STREAMS_AUDIO, QUEUE_HELPERS, BUILTIN_PROVIDER):
+        paths.append(tmp_path / fixture.name)
+        paths[-1].write_bytes(fixture.read_bytes())
+    argv = ["x", *map(str, paths)]
+    assert steer.main(argv) == 0
+    first = [path.read_bytes() for path in paths]
     assert all(steer.MARKER.encode() in text and b"\r\n" not in text for text in first)
-    assert steer.main(["x", str(loader), str(audio)]) == 0
-    assert (loader.read_bytes(), audio.read_bytes()) == first
-    with pytest.raises(SystemExit, match="expected 2 paths"):
-        steer.main(["x", str(loader)])
+    assert steer.main(argv) == 0
+    assert [path.read_bytes() for path in paths] == first
+    with pytest.raises(SystemExit, match="expected 4 paths"):
+        steer.main(argv[:2])
 
 
 @requires_py314

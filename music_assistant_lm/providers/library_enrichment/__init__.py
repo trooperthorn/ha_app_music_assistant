@@ -2649,7 +2649,11 @@ class LibraryEnrichmentProvider(PluginProvider):
                 m3u_rows = []
                 for projected, uri in zip(preview["rows"], uris, strict=True):
                     if projected["strict_provider"]:
+                        # the server takes an entry's #EXTPROV lines as all its sources, so the
+                        # local copy is listed next to the marker
+                        instance_id, item_id = uri.split("://track/", 1)
                         m3u_rows.append(f"#EXTPROV:local_only||{projected['strict_provider']}\n")
+                        m3u_rows.append(f"#EXTPROV:{instance_id.split('--', 1)[0]}||{item_id}||{instance_id}\n")
                     m3u_rows.append(f"{uri}\n")
                 m3u = "#EXTM3U\n#PLAYLIST:" + preview["name"] + "\n" + "".join(m3u_rows)
                 expected = [(uri, projected["strict_provider"]) for projected, uri in zip(preview["rows"], uris, strict=True)]
@@ -2659,7 +2663,8 @@ class LibraryEnrichmentProvider(PluginProvider):
                     for raw_line in raw.splitlines():
                         line = raw_line.strip()
                         if line.startswith("#EXTPROV:local_only||"):
-                            pending_strict = line.removeprefix("#EXTPROV:local_only||")
+                            # the server writes the line back with its optional fields
+                            pending_strict = line.removeprefix("#EXTPROV:local_only||").split("||", 1)[0]
                         elif line and not line.startswith("#"):
                             persisted.append((line, pending_strict))
                             pending_strict = None
