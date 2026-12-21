@@ -171,7 +171,7 @@ Still open:
   asks to reconcile it. That is as before and applies to every policy.
 - Nothing here has run on a live server.
 
-The app pins fork frontend v2026.12.21.2, the first release built on the
+The app pins fork frontend v2026.12.21.3, built on the
 2.17.405.post1 this server expects.
 
 ## Server 2.10.15: a rename of the 2.10.14 move, no anchor changes (2026-12-06)
