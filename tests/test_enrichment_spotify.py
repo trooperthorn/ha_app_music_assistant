@@ -39,8 +39,11 @@ class Provider:
     async def _set_playlist_requires_global_token(self, playlist_id):
         self.global_required = True
 
-    async def _get_auth_info(self, *, use_global_session):
-        return {"access_token": self.token, "global": use_global_session}
+    async def login(self):
+        return {"access_token": self.token, "global": True}
+
+    async def login_dev(self):
+        return {"access_token": self.token, "global": False}
 
     async def _get_data(self, endpoint, **kwargs):
         assert kwargs["auth_info"]["global"] == kwargs["use_global_session"]
@@ -206,14 +209,56 @@ def test_rejects_noninteger_pagination_values(field, value):
 def test_session_change_inside_authentication_rejects_before_request():
     provider = Provider()
 
-    async def changing_auth(**kwargs):
+    async def changing_auth():
         provider.dev_session_active = False
         return {"access_token": "fake-session-value"}
 
-    provider._get_auth_info = changing_auth
+    provider.login_dev = changing_auth
     with pytest.raises(spotify.SpotifyCaptureError, match="during authentication"):
         asyncio.run(spotify.preview_playlist(provider, PLAYLIST))
     assert provider.calls == []
+
+
+def test_failed_developer_login_never_falls_back_to_the_global_session():
+    provider = Provider()
+
+    async def failing_login():
+        provider.dev_session_active = False
+        raise RuntimeError("LoginFailed")
+
+    provider.login_dev = failing_login
+    with pytest.raises(spotify.SpotifyCaptureError, match="during authentication") as error:
+        asyncio.run(spotify.preview_playlist(provider, PLAYLIST))
+    assert error.value.reason == "session_changed"
+    assert provider.calls == []
+
+
+def test_global_only_provider_authenticates_with_the_global_login():
+    provider = Provider()
+    provider.dev_session_active = False
+    seen = []
+    original = provider._get_data
+
+    async def recording(endpoint, **kwargs):
+        seen.append(kwargs["auth_info"]["global"])
+        kwargs["use_global_session"] = True  # the fake's own consistency check
+        return await original(endpoint, **kwargs)
+
+    provider._get_data = recording
+    asyncio.run(spotify.preview_playlist(provider, PLAYLIST))
+    assert seen and all(seen)
+
+
+def test_the_pinned_server_still_offers_the_hooks_and_honours_a_pinned_token():
+    root = Path(__file__).resolve().parent / "fixtures"
+    provider_source = (root / "spotify_provider_2_11_1.py").read_text(encoding="utf-8")
+    session_source = (root / "spotify_session_2_11_1.py").read_text(encoding="utf-8")
+    for hook in ("login", "login_dev", "_get_data", "_playlist_requires_global_token", "_set_playlist_requires_global_token"):
+        assert f"    async def {hook}(" in provider_source
+    assert "async def _get_auth_info(" not in provider_source
+    # the session uses its own token only when none is passed in
+    assert "        if not auth_info:\n            auth_info = await self._get_auth()\n" in session_source
+    assert 'raise MediaNotFoundError(f"{endpoint} not found")' in session_source
 
 
 def test_empty_playlist_is_a_complete_capture_without_item_requests():

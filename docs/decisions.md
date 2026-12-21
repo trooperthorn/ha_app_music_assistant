@@ -73,12 +73,36 @@ Stage 2, the same day, ported the five patches stage 1 left failing:
   fails before the server searches other providers. A test runs the server's
   own `_sort_key` to hold the ranking assumption.
 
+Stage 3, the same day, moved Library Enrichment to 2.11.1. Every server call
+it makes was compared between the two tags; only the Spotify adapter needed
+code.
+
+- 2.11 removed `_get_auth_info`. The adapter takes the token from `login()`
+  for the global session and `login_dev()` for the developer one, and still
+  passes it to `_get_data` as `auth_info`. That is no longer optional: 2.11
+  picks the session by throttler state and request priority and re-sends a
+  failed developer request on the global session, so a request without a
+  pinned token could be answered for the other account. A test reads the
+  pinned `session.py` for the line that honours a passed token.
+- `_get_auth_info` fell back to the global login when the developer login
+  failed. `login_dev()` turns the developer session off and raises; the
+  adapter reports that as a session change and captures nothing.
+- No change was needed for the builtin playlist hooks (`_get_playlist_lock`,
+  `_read_m3u_file`, `_write_m3u_file`), `parse_m3u`, the task controller or
+  the auth context variables.
+- Left as is: `mass.music.providers` now lists only the sources the bound
+  user may see under 2.11's per-provider access, with no admin exception, so
+  an administrator cannot archive from another user's private Spotify
+  account. The plugin's own `provider_filter` checks never match now, since
+  `get_user` no longer fills that field; the server's filter does the work.
+- Left as is: a mirror playlist created through `import_playlist` is now
+  owned by the administrator who applied it and shared with members, not
+  guests. Before 2.11 playlists had no owner. The plugin's direct M3U
+  rewrite does not go through 2.11's `check_edit_allowed`.
+
 Still open:
 
-- Library Enrichment: `SUPPORTED_SERVER` stays 2.10.15, so the provider
-  refuses to load on 2.11.1 and the workflow's version assertion fails. Its
-  Spotify adapter binds each request to a checked token through
-  `_get_auth_info`, which 2.11 removed; that needs its own review.
+- Library Enrichment has not captured from a live Spotify account on 2.11.1.
 - `sendspin_timing_status` still writes to the Sendspin protocol's
   `extra_attributes`, which the API serves only when Sendspin is the
   player's device protocol. Timing of a Cast bridge is no longer visible.
