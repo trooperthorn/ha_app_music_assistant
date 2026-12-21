@@ -158,6 +158,18 @@ def apply(source: str, module: str) -> str:
         )
         source = _replace_once(
             source,
+            "        else:\n            metadata = metadata_for_update(\n",
+            "        else:\n"
+            "            # read first: the merge below may write into the stored metadata itself\n"
+            "            stored = cur_item.metadata\n"
+            "            stored_text, stored_language = stored.description, stored.description_language\n"
+            "            stored_source = stored.description_source\n"
+            "            stored_observed_at = stored.description_observed_at\n"
+            "            metadata = metadata_for_update(\n",
+            module,
+        )
+        source = _replace_once(
+            source,
             "                cur_item.provider_mappings,\n"
             "                update.provider_mappings,\n"
             "            )\n"
@@ -165,10 +177,21 @@ def apply(source: str, module: str) -> str:
             "                cur_item.provider_mappings,\n"
             "                update.provider_mappings,\n"
             "            )\n"
-            "            if overwrite and update.metadata.description != cur_item.metadata.description:\n"
-            "                # An explicit library edit owns its biography across metadata refreshes.\n"
-            "                metadata.description_source = (\"manual\" if metadata.description else None)\n"
-            "                metadata.description_observed_at = int(time()) if metadata.description else None\n"
+            "            if overwrite:\n"
+            "                # An edit saves the library item; a refresh overwrites with a provider's item.\n"
+            "                edited = update.provider == \"library\"\n"
+            "                if stored_source == \"manual\" and not edited:\n"
+            "                    metadata.description = stored_text\n"
+            "                    metadata.description_language = stored_language\n"
+            "                if metadata.description == stored_text:\n"
+            "                    metadata.description_source = stored_source\n"
+            "                    metadata.description_observed_at = stored_observed_at\n"
+            "                elif metadata.description:\n"
+            "                    metadata.description_source = \"manual\" if edited else update.provider\n"
+            "                    metadata.description_observed_at = int(time())\n"
+            "                else:\n"
+            "                    metadata.description_source = None\n"
+            "                    metadata.description_observed_at = None\n"
             "        cur_item.external_ids.update(update.external_ids)\n",
             module,
         )

@@ -13,6 +13,7 @@ SPEC = importlib.util.spec_from_file_location(
 spotify = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(spotify)
 PLAYLIST = "abcdefghijklmnopqrstuv"
+TRACK = {"item": {"id": "one", "type": "track"}}
 
 
 class MediaNotFoundError(Exception):
@@ -90,7 +91,7 @@ def test_capture_preserves_all_ordered_raw_occurrences_and_progress():
 
 @pytest.mark.parametrize("fault", ["gap", "total", "snapshot"])
 def test_rejects_incomplete_or_mixed_version(fault):
-    provider = Provider([None] * 51)
+    provider = Provider([TRACK] * 51)
     original = provider._get_data
 
     async def broken(endpoint, **kwargs):
@@ -111,7 +112,7 @@ def test_rejects_incomplete_or_mixed_version(fault):
 
 @pytest.mark.parametrize("fault", ["account", "session", "token-account"])
 def test_rejects_account_or_session_drift(fault):
-    provider = Provider([None] * 51)
+    provider = Provider([TRACK] * 51)
 
     def mutate(instance, endpoint, kwargs):
         if endpoint.endswith("/items") and kwargs["offset"] == 0:
@@ -139,6 +140,52 @@ def test_item_access_fallback_restarts_entire_capture_in_global_session():
     assert [row["source_payload"] for row in result["occurrences"]] == provider.rows
     assert provider.global_required
     assert provider.metadata_reads == 3  # dev before; global before and after
+
+
+@pytest.mark.parametrize("withheld", [{}, {"item": None}, None])
+def test_entries_without_their_tracks_restart_the_capture_in_global_session(withheld):
+    """Spotify lists the entries of a playlist the user does not own, but leaves the tracks out."""
+    provider = Provider([{"item": {"id": str(n), "type": "track"}} for n in range(60)])
+    original = provider._get_data
+
+    async def developer_view(endpoint, **kwargs):
+        result = await original(endpoint, **kwargs)
+        if endpoint.endswith("/items") and not kwargs["use_global_session"]:
+            result["items"] = [withheld] * len(result["items"])
+        return result
+
+    provider._get_data = developer_view
+    result = asyncio.run(spotify.capture_playlist(provider, PLAYLIST))
+    assert {row["state"] for row in result["occurrences"]} == {"track"}
+    assert len(result["occurrences"]) == 60
+    assert provider.global_required
+
+
+def test_metadata_without_items_is_read_again_in_global_session():
+    provider = Provider()
+    original = provider._get_data
+
+    async def developer_view(endpoint, **kwargs):
+        result = await original(endpoint, **kwargs)
+        if endpoint == f"playlists/{PLAYLIST}" and not kwargs["use_global_session"]:
+            del result["tracks"]
+        return result
+
+    provider._get_data = developer_view
+    assert asyncio.run(spotify.preview_playlist(provider, PLAYLIST))["total"] == 1
+    assert not provider.global_required  # a preview still writes nothing
+    assert len(asyncio.run(spotify.capture_playlist(provider, PLAYLIST))["occurrences"]) == 1
+    assert provider.global_required
+
+
+def test_a_playlist_of_only_empty_entries_is_stored_once_the_global_session_confirms_it():
+    result = asyncio.run(spotify.capture_playlist(Provider([None, {"item": None}]), PLAYLIST))
+    assert [row["state"] for row in result["occurrences"]] == ["null", "null"]
+    # nor is it a reason to retry when the global session is the only one there is
+    provider = Provider([None])
+    provider.global_required = True
+    assert len(asyncio.run(spotify.capture_playlist(provider, PLAYLIST))["occurrences"]) == 1
+    assert provider.metadata_reads == 2
 
 
 def test_preview_fallback_does_not_write_provider_playlist_cache():
@@ -270,7 +317,7 @@ def test_empty_playlist_is_a_complete_capture_without_item_requests():
 
 
 def test_provider_token_refresh_for_same_account_keeps_capture_consistent():
-    provider = Provider([None] * 51)
+    provider = Provider([TRACK] * 51)
 
     def refresh(instance, endpoint, kwargs):
         if endpoint.endswith("/items") and kwargs["offset"] == 0:

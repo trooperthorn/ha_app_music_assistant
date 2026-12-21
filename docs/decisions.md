@@ -128,14 +128,44 @@ checked against the modules inside the pinned server image, not only fixtures.
     item, and its startup repair replaces the sources of a bare entry. Both
     dropped the marker and brought in the streaming copies. Both now keep it.
 
+An audit of all fork code against the 2.11.1 source, also 2026-12-21, found
+six more defects. Every patch was then applied twice in the pinned image and
+the patched modules imported there.
+
+- `playlist_bridge`: 2.11 runs a background task without a user, and the
+  server takes that for a trusted internal caller. Archiving therefore copied
+  every member's private playlists into playlists of the whole home. The run
+  now acts as the user that asked for it, checks the account again when it
+  starts, lists with `library_items` (which filters by user, as
+  `iter_library_items` does not) and has a task id per user. Another member's
+  copy of the same name no longer counts as already archived. Reproduced and
+  confirmed fixed with two accounts on the real server.
+- `sendspin_cast_status`: in 2.11 a refused and an unanswered launch end in
+  the helper that also handles unsupported audio, so all three were reported
+  as `audio_unsupported`. It is now published only by the unsupported path.
+  The state also outlived its bridge, because it moved to a protocol that
+  stays; stopping the bridge removes it, except the reason that ended it.
+- `artist_bio_provenance`: any overwrite counted as an edit by hand, and a
+  refresh overwrites too, so a refreshed biography was marked `manual` and
+  never updated again. Only a saved library item is an edit now. A biography
+  marked by mistake before this cannot be told from a real edit and stays as
+  it is until it is cleared or edited.
+- Library Enrichment: Spotify answers a developer session without an error
+  but without the items of a playlist the user does not own. The capture
+  stored that as a complete, empty version. It now starts over in the global
+  session, as the server does.
+- `folder_browser` offered `/share` and `/music`, which the 2.11 setup of a
+  Local files source refuses. It now lists the server's storage locations.
+
 Still open:
 
 - Library Enrichment has not captured from a live Spotify account on 2.11.1.
 - The startup repair rewrites bare entries, so a playback playlist it has
   touched no longer matches the digest the plugin stored, and applying again
   asks to reconcile it. That is as before and applies to every policy.
-- Nothing here has run on a server; the fork frontend is built on an older
-  upstream than the 2.17.405.post1 this server expects.
+- Nothing here has run on a live server. The app still pins fork frontend
+  v2026.12.06.1, built on an older upstream than the 2.17.405.post1 this
+  server expects; its successor is a separate pull request on the fork.
 
 ## Server 2.10.15: a rename of the 2.10.14 move, no anchor changes (2026-12-06)
 

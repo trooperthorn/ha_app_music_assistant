@@ -131,8 +131,9 @@ Anchor patches:
   protocol only, so the state is written there, not on the Sendspin bridge. On failure it adds a bounded
   `sendspin_cast_failure` code (`device_unavailable`, `launch_timeout`,
   `launch_failed`, `receiver_error`, or `audio_unsupported`) and resolves the
-  pending play request promptly. It suppresses duplicate events and does not
-  expose receiver log text.
+  pending play request promptly. The state is removed when the bridge stops,
+  except the reason a device lost its Sendspin output. It suppresses duplicate
+  events and does not expose receiver log text.
 - `sendspin_timing_status.py`: copies only client-reported output delay,
   startup lead, and minimum buffer values to the Sendspin protocol's attributes,
   and adds those of a Sendspin client riding on another protocol (the Cast
@@ -168,7 +169,9 @@ Anchor patches:
   controller and the artists controller. From 2.11 the server ranks whole
   metadata sources, so each artist source is stamped with its provider before
   ranking and the winner's stamp is stored; a biography edited by hand in the
-  library is marked `manual` and kept across later provider refreshes.
+  library is marked `manual` and kept across later provider refreshes. A
+  refresh from a provider's item names that provider and never becomes
+  `manual`.
   Biographies stored before the patch stay unattributed until the next
   metadata refresh. The timestamp is when the text was observed, not when the
   provider wrote it.
@@ -177,21 +180,22 @@ Plugin providers:
 
 - `playlist_bridge.py`: a plugin provider registering
   `playlist_bridge/archive_playlists`, which copies library playlists into
-  the builtin provider as local `.m3u` files in one background task. Until
+  the builtin provider as local `.m3u` files in one background task. The task
+  acts as the user that started it: it copies only what that user may see, and
+  the copies belong to that user under the server's default sharing. Until
   server 2.11 it also carried the fork's own playlist migration; the server
   now ships `music/playlists/migrate_playlist` itself, so
   `playlist_bridge/migrate_playlist` only forwards to that command for fork
   frontends that still call the old name. See
   [playlist-bridge-vs-upstream.md](playlist-bridge-vs-upstream.md).
 - `folder_browser.py`: a plugin provider registering a
-  `config/providers/browse_path` command that lists the folders under the
-  app's music roots (`/music`, the drive this app mounts; `/media`;
-  `/share`), each path checked with the server's own `is_safe_path` against
-  those roots so nothing else in the container can be listed, under the
-  same scope that saves a provider config. The fork frontend's folder
-  picker calls it from the Filesystem provider's setup and reconfigure
-  flows, so the path is picked rather than typed. The server has no
-  directory listing of its own outside a configured provider. Originally an
+  `config/providers/browse_path` command that lists the folders in the
+  server's own media storage locations, under the same scope that saves a
+  provider config. Locations and listing come from the 2.11 storage
+  controller, which refuses any other path, so only folders are offered that
+  a Local files source accepts. Fork frontends up to v2026.12.06.1 call it
+  from the Filesystem provider's setup and reconfigure flows; newer ones use
+  the server's own folder entry. Originally an
   anchor patch on the providers config controller; moved to a plugin
   because the handler had no dependency on that controller (see
   `docs/decisions.md`).

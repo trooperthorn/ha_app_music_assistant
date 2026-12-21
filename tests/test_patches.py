@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -654,7 +655,8 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     methods = [
         node
         for node in bridge.body
-        if isinstance(node, ast.FunctionDef) and node.name in {"_publish_cast_receiver_status", "_on_stream_start", "_start_launch"}
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {"_publish_cast_receiver_status", "_clear_cast_receiver_status", "_on_stream_start", "_start_launch"}
     ]
     method_source = "\n".join("\n".join(f"    {line}" for line in ast.unparse(method).splitlines()) for method in methods)
 
@@ -671,6 +673,8 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     cast_protocol.player = None
     bridge_instance = runtime["Bridge"]()
     bridge_instance.cast_player = cast_protocol
+    bridge_instance._cast_status_protocol = None
+    bridge_instance._cast_status_stopped = False
     bridge_instance._publish_cast_receiver_status("connecting")
     assert cast_protocol.extra_attributes == {"sendspin_cast_state": "connecting"}
     # once attached it goes to the player's device protocol, the only one whose
@@ -680,7 +684,9 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     seen.clear()
     bridge_instance._publish_cast_receiver_status("connecting")
     bridge_instance._publish_cast_receiver_status("connecting")
-    assert seen == ["event"]
+    # one event for the protocol that lost the state, one for the protocol that got it
+    assert seen == ["event", "event"]
+    assert cast_protocol.extra_attributes == {}
     bridge_instance._publish_cast_receiver_status("error", "launch_timeout")
     assert player.extra_attributes["sendspin_cast_failure"] == "launch_timeout"
     bridge_instance._publish_cast_receiver_status("error", "private receiver diagnostic")
@@ -722,6 +728,111 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     assert isinstance(failed[0], PlayerCommandFailed)
     assert "unavailable" in str(failed[0])
     assert player.extra_attributes["sendspin_cast_failure"] == "device_unavailable"
+
+
+def _cast_bridge(reply: str = "start", refusal: str | None = None):
+    """The whole patched bridge class on a Cast protocol that answers a launch as given."""
+    import contextlib
+    import logging
+    import typing
+    tree = ast.parse(cast_status.apply(CHROMECAST_SENDSPIN_BRIDGE.read_text(encoding="utf-8")))
+    source = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SendspinChromecastBridge")
+    namespace = {
+        "asyncio": asyncio, "suppress": contextlib.suppress, "cast": typing.cast, "logging": logging,
+        "PlayerCommandFailed": type("PlayerCommandFailed", (Exception,), {}),
+        "LAUNCH_CANCELLED": "CANCELLED", "APP_LAUNCH_TIMEOUT": 0.01, "SENDSPIN_CAST_APP_ID": "app",
+        "CONF_SENDSPIN_UNSUPPORTED": "sendspin_unsupported", "holds_bridge_client": lambda *_args: False,
+        "_identify_message": dict,
+    }
+    exec("from __future__ import annotations\n" + ast.unparse(source), namespace)  # noqa: S102
+
+    updates: list[dict] = []
+    stored: dict[str, object] = {}
+    tasks: list[asyncio.Task] = []
+
+    def create_task(coro):
+        tasks.append(asyncio.get_running_loop().create_task(coro, eager_start=True))
+        return tasks[-1]
+
+    def launch_app(_app_id, *, force_launch, callback_function):
+        if reply != "silence":
+            callback_function(reply == "start", None)
+
+    receiver = SimpleNamespace(launch_app=launch_app, launch_failure=SimpleNamespace(reason=refusal))
+    cast_player = SimpleNamespace(
+        protocol_id="cc", display_name="TV", available=True, extra_attributes={}, on_app_status_changed=None,
+        cancel_pending_app_quit=lambda: None, unregister_client_handler=lambda _handler: None,
+        cc=SimpleNamespace(app_id=None, socket_client=SimpleNamespace(receiver_controller=receiver)),
+    )
+    cast_player.update_state = lambda: updates.append(dict(cast_player.extra_attributes))
+    cast_player.player = SimpleNamespace(device_protocol=cast_player)
+    mass = SimpleNamespace(
+        loop=asyncio.get_running_loop(), create_task=create_task,
+        config=SimpleNamespace(
+            get_protocol_value=lambda _id, key: stored.get(key),
+            set_protocol_value=lambda _id, key, value: stored.__setitem__(key, value),
+        ),
+    )
+    provider = SimpleNamespace(mass=mass, logger=logging.getLogger("test"))
+    bridge = namespace["SendspinChromecastBridge"](provider, cast_player, SimpleNamespace(), "client")
+
+    async def evaluate_bridge(_protocol):
+        # the bridge manager stops the bridge of a device that was marked unsupported
+        await bridge.stop()
+
+    provider.bridge_manager = SimpleNamespace(evaluate_bridge=evaluate_bridge)
+    bridge._sendspin_client = None
+    return bridge, cast_player, updates, tasks
+
+
+@requires_py314
+@pytest.mark.parametrize(
+    ("reply", "refusal", "reason"),
+    [("silence", None, "launch_timeout"), ("refuse", "CAST_INIT_TIMEOUT", "launch_failed")],
+)
+def test_cast_launch_failure_keeps_its_own_reason_when_sendspin_is_withdrawn(reply, refusal, reason) -> None:
+    async def scenario():
+        bridge, cast_player, updates, tasks = _cast_bridge(reply, refusal)
+        await bridge._launch_sendspin_app()
+        await asyncio.gather(*tasks)
+        return cast_player, updates
+
+    cast_player, updates = asyncio.run(scenario())
+    # the device lost its Sendspin output, and the player still says why
+    assert cast_player.extra_attributes == {"sendspin_cast_state": "error", "sendspin_cast_failure": reason}
+    assert "audio_unsupported" not in str(updates)
+
+
+@requires_py314
+def test_cast_fatal_audio_error_is_the_one_reported_as_unsupported_audio() -> None:
+    async def scenario():
+        bridge, cast_player, _updates, _tasks = _cast_bridge()
+        await bridge._handle_fatal_audio_error()
+        return cast_player
+
+    cast_player = asyncio.run(scenario())
+    assert cast_player.extra_attributes == {"sendspin_cast_state": "error", "sendspin_cast_failure": "audio_unsupported"}
+
+
+@requires_py314
+def test_cast_receiver_state_goes_away_with_its_bridge() -> None:
+    async def scenario(state, reason=None, attached=True):
+        bridge, cast_player, updates, _tasks = _cast_bridge()
+        cast_player.extra_attributes["other"] = 1
+        bridge._publish_cast_receiver_status(state, reason)
+        if not attached:
+            cast_player.player = None
+        updates.clear()
+        await bridge.stop()
+        # a status the Cast thread had queued before the bridge stopped
+        bridge._publish_cast_receiver_status("playing")
+        return cast_player.extra_attributes, updates
+
+    # switching the Sendspin output off leaves nothing behind, whatever was shown
+    for state, reason in (("playing", None), ("connected", None), ("error", "receiver_error")):
+        assert asyncio.run(scenario(state, reason)) == ({"other": 1}, [{"other": 1}])
+    # a detached protocol is cleared too, but not updated: that would have it matched to a player
+    assert asyncio.run(scenario("playing", attached=False)) == ({"other": 1}, [])
 
 
 @requires_py314
@@ -1338,16 +1449,67 @@ def test_folder_browser_manifest_and_module_are_valid() -> None:
     # anchor patch
     assert '"config/providers/browse_path"' in folders.INIT_PY
     assert "required_scope=Scope.CONFIG_PROVIDERS_WRITE" in folders.INIT_PY
-    assert "from music_assistant.helpers.security import is_safe_path" in folders.INIT_PY
-    # the same roots, safety check and listing behavior as the anchor patch
-    assert '{"path": "/music", "label": "Music drive"}' in folders.INIT_PY
-    assert '{"path": "/media", "label": "Media"}' in folders.INIT_PY
-    assert '{"path": "/share", "label": "Share"}' in folders.INIT_PY
-    assert 'entry.name.startswith(".")' in folders.INIT_PY
-    assert "folders[:500]" in folders.INIT_PY
 
     strings = json.loads(folders.STRINGS_JSON)
     assert strings["manifest"]["description"] == manifest["description"]
+
+
+def test_folder_browser_offers_only_folders_a_local_files_source_accepts() -> None:
+    """The 2.11 setup flow refuses /share and bare /music, so neither may be offered."""
+    import posixpath
+
+    def location(path, name, usage="media"):
+        return SimpleNamespace(path=path, name=name, usage=usage)
+
+    class Storage:
+        """The storage controller calls the plugin makes, with the drive of this app mounted."""
+
+        locations: list = []
+
+        async def refresh(self):
+            self.locations = [
+                location("/media", "Media folder"), location("/music/USB", "USB"),
+                location("/data", "Data", "data"),
+            ]
+
+        def get_locations(self):
+            return self.locations
+
+        async def is_available(self, path):
+            return path != "/media"
+
+        def can_hold_music_source(self, path, manages_all_sources):
+            assert manages_all_sources is True  # the command requires the scope that says so
+            return any(f"{path}/".startswith(f"{loc.path}/") for loc in self.locations if loc.usage == "media")
+
+        async def list_folders(self, path):
+            if not self.can_hold_music_source(path, True):
+                raise ValueError(f"Not inside a storage location: {path}")
+            return ["Albums", "Singles"]
+
+    body = folders.INIT_PY.split("class FolderBrowserProvider(PluginProvider):\n", 1)[1]
+    namespace = {
+        "asyncio": asyncio, "os": SimpleNamespace(path=posixpath), "StorageUsage": SimpleNamespace(MEDIA="media"),
+    }
+    exec("from __future__ import annotations\nclass Ctl:\n" + body, namespace)  # noqa: S102
+    ctl = namespace["Ctl"]()
+    ctl.mass = SimpleNamespace(storage=Storage())
+
+    roots = [
+        {"path": "/media", "label": "Media folder", "present": False},
+        {"path": "/music/USB", "label": "USB", "present": True},
+    ]
+    assert asyncio.run(ctl.browse_path()) == {"roots": roots, "path": None, "parent": None, "folders": []}
+    assert asyncio.run(ctl.browse_path("/music/USB/")) == {
+        "roots": roots, "path": "/music/USB", "parent": None,
+        "folders": [
+            {"name": "Albums", "path": "/music/USB/Albums"}, {"name": "Singles", "path": "/music/USB/Singles"},
+        ],
+    }
+    assert asyncio.run(ctl.browse_path("/music/USB/Albums"))["parent"] == "/music/USB"
+    for refused in ("/share", "/music", "/data", "/music/USB/../../etc"):
+        with pytest.raises(ValueError, match="Not inside"):
+            asyncio.run(ctl.browse_path(refused))
 
 
 def test_folder_browser_main_writes_once_and_is_idempotent(tmp_path: Path) -> None:
@@ -1599,6 +1761,20 @@ class _StubMusicAssistantError(Exception):
     pass
 
 
+class _StubInsufficientPermissionsError(_StubMusicAssistantError):
+    pass
+
+
+# stands in for the server's current_user context variable
+_ACTING_USER: ContextVar = ContextVar("acting_user", default=None)
+
+
+class _User:
+    def __init__(self, user_id: str, scopes: tuple[str, ...] = ("LIBRARY_WRITE",)) -> None:
+        self.user_id = user_id
+        self.scopes = scopes
+
+
 class _StubPlaylistMatchPolicy(enum.StrEnum):
     """The values of music_assistant_models.enums.PlaylistMatchPolicy at 1.1.264."""
 
@@ -1627,7 +1803,12 @@ def _playlist_bridge_provider():
     namespace = {
         "MusicAssistantError": _StubMusicAssistantError,
         "InvalidDataError": _StubMusicAssistantError,
+        "InsufficientPermissions": _StubInsufficientPermissionsError,
         "PlaylistMatchPolicy": _StubPlaylistMatchPolicy,
+        "Scope": enum.Enum("Scope", "LIBRARY_WRITE"),
+        "get_current_user": _ACTING_USER.get,
+        "set_current_user": _ACTING_USER.set,
+        "has_scope": lambda user, scope: scope.name in user.scopes,
         "update_current_task_progress_from_index": update_current_task_progress_from_index,
         "report_current_task_failure": report_current_task_failure,
         "set_current_task_report": set_current_task_report,
@@ -1647,7 +1828,9 @@ class _Mapping:
 
 
 class _Playlist:
-    def __init__(self, item_id, name, mappings, is_dynamic=False) -> None:
+    def __init__(self, item_id, name, mappings, is_dynamic=False, private_to=None, owner=None) -> None:
+        self.access = type("Access", (), {"owner": owner})() if owner else None
+        self.private_to = private_to
         self.item_id = item_id
         self.name = name
         self.provider_mappings = mappings
@@ -1694,6 +1877,19 @@ class _ArchivePlaylistsController:
         self._fail_item_ids = fail_item_ids or set()
         self.exported: list[str] = []
         self.imported: list[tuple[str, bool]] = []
+        self.owners: list[str | None] = []
+
+    @staticmethod
+    def _acting_user_id():
+        user = _ACTING_USER.get()
+        return user.user_id if user else None
+
+    async def library_items(self, *, limit, offset, summary):
+        # as on the server: without a user every playlist is listed
+        assert summary is False
+        user_id = self._acting_user_id()
+        visible = [p for p in self._playlists if user_id is None or p.private_to in (None, user_id)]
+        return visible[offset : offset + limit]
 
     async def iter_library_items(self):
         for playlist in self._playlists:
@@ -1707,13 +1903,22 @@ class _ArchivePlaylistsController:
 
     async def import_playlist(self, m3u_data, library_matching=False):
         self.imported.append((m3u_data, library_matching))
+        self.owners.append(self._acting_user_id())
         return _Playlist(f"new-{m3u_data}", m3u_data, [])
 
 
-def _archive_provider(playlists, fail_item_ids=None):
+def _archive_provider(playlists, fail_item_ids=None, users=("ann",)):
     ctl, calls = _playlist_bridge_provider()
     controller = _ArchivePlaylistsController(playlists, fail_item_ids)
-    ctl.mass = type("Mass", (), {"music": type("Music", (), {"playlists": controller})()})()
+    accounts = {user.user_id: user for user in (_User(u) if isinstance(u, str) else u for u in users)}
+
+    async def get_user(user_id):
+        return accounts.get(user_id)
+
+    ctl.mass = SimpleNamespace(
+        music=SimpleNamespace(playlists=controller),
+        webserver=SimpleNamespace(auth=SimpleNamespace(get_user=get_user)),
+    )
     return ctl, controller, calls
 
 
@@ -1730,7 +1935,7 @@ def test_archive_playlists_skips_dynamic_builtin_only_mismatched_and_already_arc
     ]
     ctl, controller, calls = _archive_provider(playlists)
 
-    asyncio.run(ctl._archive_playlists("spotify"))
+    asyncio.run(ctl._archive_playlists("spotify", "ann"))
 
     # only playlist 6 is spotify-sourced, not dynamic, not builtin-only, and
     # its name is not already a builtin playlist (playlist 4 shares its name
@@ -1759,7 +1964,7 @@ def test_archive_playlists_reports_a_failure_and_continues() -> None:
     ctl, controller, calls = _archive_provider(playlists, fail_item_ids={"1"})
 
     # a single bad playlist must not abort the run: the second is still archived
-    asyncio.run(ctl._archive_playlists(None))
+    asyncio.run(ctl._archive_playlists(None, "ann"))
 
     assert controller.exported == ["1", "2"]
     assert len(controller.imported) == 1
@@ -1768,6 +1973,68 @@ def test_archive_playlists_reports_a_failure_and_continues() -> None:
     assert "Archived: 1" in report
     assert "Failed: 1" in report
     assert "Bad Playlist" in report
+
+
+def test_archive_playlists_acts_as_the_user_that_asked_for_it() -> None:
+    """The task worker clears the user context, and a run without a user sees everything."""
+    playlists = [
+        _Playlist("1", "Ann's secret", [_Mapping("spotify", "spotify--ann")], private_to="ann"),
+        # Ann's private local playlist must not make Bob's of the same name count as archived
+        _Playlist("2", "Party", [_Mapping("builtin", "builtin")], private_to="ann"),
+        _Playlist("3", "Party", [_Mapping("spotify", "spotify--bob")], private_to="bob"),
+        # more than one page, so the listing must be read to its end
+        *(_Playlist(str(n), f"Mix {n}", [_Mapping("tidal", "tidal--home")]) for n in range(10, 520)),
+    ]
+    ctl, controller, calls = _archive_provider(playlists, users=("ann", "bob"))
+    queued = []
+    ctl.mass.tasks = type("Tasks", (), {"run_background_task": lambda self, **kwargs: queued.append(kwargs)})()
+
+    async def ask(user):
+        _ACTING_USER.set(user)
+        await ctl.archive_playlists(None)
+
+    asyncio.run(ask(_User("bob")))
+    # the handler runs in the worker's context, which has no user
+    asyncio.run(queued[0]["handler"]())
+
+    assert queued[0]["user_id"] == "bob"
+    assert controller.exported == ["3", *(str(n) for n in range(10, 520))]
+    assert set(controller.owners) == {"bob"}
+    assert "secret" not in str(calls)
+
+    # a second member gets a run of its own instead of the first one's task
+    asyncio.run(ask(_User("ann")))
+    assert queued[1]["task_id"] != queued[0]["task_id"]
+
+
+def test_archive_playlists_does_not_take_another_members_copy_for_its_own() -> None:
+    local, spotify = [_Mapping("builtin", "builtin")], [_Mapping("spotify", "spotify--bob")]
+    playlists = [
+        # Ann's copy of her own "Workout" is shared with members, so Bob sees it
+        _Playlist("1", "Workout", local, owner="ann"),
+        _Playlist("2", "Workout", spotify),
+        # his own copy, and one from before 2.11 that belongs to the whole home
+        _Playlist("3", "Party", local, owner="bob"),
+        _Playlist("4", "Party", spotify),
+        _Playlist("5", "Chill", local),
+        _Playlist("6", "Chill", spotify),
+    ]
+    ctl, controller, _calls = _archive_provider(playlists, users=("ann", "bob"))
+    asyncio.run(ctl._archive_playlists(None, "bob"))
+    assert controller.exported == ["2"]
+
+
+def test_archive_playlists_refuses_an_account_that_lost_its_rights() -> None:
+    playlists = [_Playlist("1", "Mix", [_Mapping("spotify", "spotify1")])]
+    # removed or disabled, or demoted, while the task was waiting
+    for users in ((), (_User("ann", scopes=()),)):
+        ctl, controller, _calls = _archive_provider(playlists, users=users)
+        with pytest.raises(_StubInsufficientPermissionsError, match="no longer"):
+            asyncio.run(ctl._archive_playlists(None, "ann"))
+        assert controller.exported == []
+    # and there is no run without a user at all
+    with pytest.raises(_StubInsufficientPermissionsError, match="requires a user"):
+        asyncio.run(ctl.archive_playlists(None))
 
 
 def test_archive_playlists_task_id_is_deterministic_for_source_provider() -> None:
@@ -1783,14 +2050,18 @@ def test_archive_playlists_task_id_is_deterministic_for_source_provider() -> Non
 
     ctl.mass = type("Mass", (), {"tasks": _Tasks()})()
 
-    asyncio.run(ctl.archive_playlists("spotify"))
-    asyncio.run(ctl.archive_playlists("spotify"))
-    asyncio.run(ctl.archive_playlists(None))
+    async def ask(source_provider):
+        _ACTING_USER.set(_User("ann"))
+        await ctl.archive_playlists(source_provider)
 
-    # same source_provider -> same task id, so a double-click is deduped by
+    asyncio.run(ask("spotify"))
+    asyncio.run(ask("spotify"))
+    asyncio.run(ask(None))
+
+    # same user and source_provider -> same task id, so a double-click is deduped by
     # the tasks controller instead of starting a second overlapping run
-    assert captured[0]["task_id"] == captured[1]["task_id"] == "playlist_bridge_archive_spotify"
-    assert captured[2]["task_id"] == "playlist_bridge_archive_all"
+    assert captured[0]["task_id"] == captured[1]["task_id"] == "playlist_bridge_archive_ann_spotify"
+    assert captured[2]["task_id"] == "playlist_bridge_archive_ann_all"
     # a long bulk job must never jump ahead of interactive tasks
     assert captured[0].get("priority", False) is False
 

@@ -87,12 +87,21 @@ from typing import TYPE_CHECKING
 
 from music_assistant_models.auth import Scope
 from music_assistant_models.enums import PlaylistMatchPolicy
-from music_assistant_models.errors import InvalidDataError, MusicAssistantError
+from music_assistant_models.errors import (
+    InsufficientPermissions,
+    InvalidDataError,
+    MusicAssistantError,
+)
 
 from music_assistant.controllers.tasks.context import (
     report_current_task_failure,
     set_current_task_report,
     update_current_task_progress_from_index,
+)
+from music_assistant.controllers.webserver.helpers.auth_middleware import (
+    get_current_user,
+    has_scope,
+    set_current_user,
 )
 from music_assistant.models.plugin import PluginProvider
 
@@ -102,6 +111,7 @@ if TYPE_CHECKING:
     from music_assistant.models import ProviderInstanceType
     from music_assistant_models.background_task import BackgroundTask
     from music_assistant_models.config_entries import ProviderConfig
+    from music_assistant_models.media_items import Playlist
     from music_assistant_models.provider import ProviderManifest
 
 
@@ -185,6 +195,9 @@ class PlaylistBridgeProvider(PluginProvider):
         archived copy breaks that link and the next run archives it again
         under the new name.
 
+        The run acts as the user that asked for it: it copies the playlists
+        that user may see, and the copies belong to that user.
+
         Matching against other providers is deliberately left off
         (``import_playlist(..., library_matching=False)``): with hundreds of
         playlists this would otherwise trigger tens of thousands of provider
@@ -193,10 +206,15 @@ class PlaylistBridgeProvider(PluginProvider):
         ``music/playlists/migrate_playlist`` when a matched copy on a specific
         destination provider is actually wanted.
         """
+        if (user := get_current_user()) is None:
+            raise InsufficientPermissions("Archiving playlists requires a user")
+        user_id = user.user_id
         return self.mass.tasks.run_background_task(
             name=f"Archive playlists ({source_provider or 'all providers'})",
-            handler=lambda: self._archive_playlists(source_provider),
-            task_id=f"playlist_bridge_archive_{source_provider or 'all'}",
+            handler=lambda: self._archive_playlists(source_provider, user_id),
+            # per user: an active task with this id is handed to whoever asks for it again
+            task_id=f"playlist_bridge_archive_{user_id}_{source_provider or 'all'}",
+            user_id=user_id,
             translation_key="playlist_bridge_archive",
             translation_owner=self.translation_owner,
             translation_args=[source_provider or "all providers"],
@@ -207,16 +225,30 @@ class PlaylistBridgeProvider(PluginProvider):
             allow_retry=True,
         )
 
-    async def _archive_playlists(self, source_provider: str | None) -> None:
+    async def _archive_playlists(self, source_provider: str | None, user_id: str) -> None:
         """Copy eligible library playlists into the builtin provider, one at a time."""
+        # a task runs without a user, which the server takes for a trusted internal
+        # caller that sees everything; the account may also have changed while it waited
+        user = await self.mass.webserver.auth.get_user(user_id)
+        if user is None or not has_scope(user, Scope.LIBRARY_WRITE):
+            raise InsufficientPermissions("The user that queued this archive may no longer do so")
+        set_current_user(user)
         # a single enumeration serves both the existing-names check and the
-        # progress total, so a large library is only scanned once
-        playlists = [item async for item in self.mass.music.playlists.iter_library_items()]
+        # progress total, so a large library is only scanned once. library_items,
+        # because iter_library_items does not leave out what the user may not see
+        playlists: list[Playlist] = []
+        while page := await self.mass.music.playlists.library_items(
+            limit=500, offset=len(playlists), summary=False
+        ):
+            playlists.extend(page)
         total = len(playlists)
+        # another member's copy is of that member's playlist, which may only share the name;
+        # one without access belongs to the whole home, as every copy before 2.11 does
         existing_builtin_names = {
             item.name
             for item in playlists
             if any(mapping.provider_domain == "builtin" for mapping in item.provider_mappings)
+            and (item.access is None or item.access.owner == user_id)
         }
 
         archived = 0

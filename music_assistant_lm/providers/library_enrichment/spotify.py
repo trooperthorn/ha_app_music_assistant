@@ -23,6 +23,10 @@ class SpotifyCaptureError(ValueError):
         self.reason = reason
 
 
+class _ItemsWithheld(Exception):
+    """The developer session answered, but without the playlist's items."""
+
+
 def _validate(provider: Any, playlist_id: str, max_items: int) -> None:
     if not isinstance(playlist_id, str) or not re.fullmatch(r"[A-Za-z0-9]{22}", playlist_id):
         raise SpotifyCaptureError("A concrete Spotify playlist ID is required (Liked Songs is unsupported)")
@@ -134,7 +138,7 @@ async def _read(provider: Any, playlist_id: str, max_items: int, capture: bool, 
         except Exception as exc:
             # Exactly the pinned provider's restricted-playlist fallback; restart the whole
             # traversal so observations from two authorization contexts cannot be combined.
-            if exc.__class__.__name__ != "MediaNotFoundError":
+            if not isinstance(exc, _ItemsWithheld) and exc.__class__.__name__ != "MediaNotFoundError":
                 raise
             if use_global or not provider.dev_session_active or attempt:
                 raise SpotifyCaptureError("Playlist is unavailable or access is denied", reason="source_inaccessible") from None
@@ -148,7 +152,13 @@ async def _read_session(provider: Any, playlist_id: str, max_items: int, capture
     session = _Session(provider, use_global)
     account = await session.account()
     endpoint = f"playlists/{playlist_id}"
-    before = _metadata(await session.request(endpoint), max_items)
+    # The server reads a playlist globally when the developer session leaves its items out,
+    # which Spotify does without an error for playlists the user does not own.
+    may_withhold = session.dev_active and not use_global
+    playlist = await session.request(endpoint)
+    if may_withhold and playlist.get("items") is None and playlist.get("tracks") is None:
+        raise _ItemsWithheld
+    before = _metadata(playlist, max_items)
     result = {**before, "account_id": account, "provider_instance_id": provider.instance_id, "source_playlist_id": playlist_id}
     if not capture:
         if await session.account() != account:
@@ -170,6 +180,8 @@ async def _read_session(provider: Any, playlist_id: str, max_items: int, capture
             or len(rows) != limit
         ):
             raise SpotifyCaptureError("Playlist pagination was incomplete or changed")
+        if may_withhold and not any(isinstance(row, dict) and (row.get("item") or row.get("track")) for row in rows):
+            raise _ItemsWithheld
         # Preserve every wrapper verbatim, including nulls, repeated tracks, episodes,
         # local entries and unavailable placeholders; list index is source occurrence order.
         occurrences.extend(_occurrence(offset + index, row) for index, row in enumerate(rows))
