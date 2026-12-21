@@ -2,10 +2,13 @@
 
 The pinned server sends the bridge player's saved sendspin_static_delay to the
 Cast receiver as syncDelay, including after config changes. Its provisional
-bridge role advertises neither SET_OUTPUT_DELAY nor SET_STATIC_DELAY, so the normal settings
-entry is otherwise absent while the Cast receiver is idle. The receiver's
-documented range is 0..5000 ms; this patch does not claim that other bridges
-support the same control.
+bridge role advertises neither SET_OUTPUT_DELAY nor SET_STATIC_DELAY, so
+supports_static_delay is false and the normal settings entry is absent while
+the Cast receiver is idle (2.11.1 shows a label there only for a client that
+has disconnected). A Cast bridge is recognised the way this module already
+does it: the Chromecast provider's bridge manager knows the player's protocol
+id. The entry keeps the server's own 0..5000 ms range; this patch does not
+claim that other bridges support the same control.
 """
 
 from __future__ import annotations
@@ -16,26 +19,15 @@ from pathlib import Path
 MARKER = "# trooperthorn: sendspin_cast_delay"
 MODULE = "music_assistant.providers.sendspin.player"
 
-ANCHOR = (
-    "        if player_role is not None and not _OUTPUT_DELAY_COMMANDS.isdisjoint(\n"
-    "            player_role.state_supported_commands\n"
-    "        ):\n"
-    "            entries.append(\n"
-)
+ANCHOR = "        if self.supports_static_delay:\n            entries.append(\n"
 REPLACEMENT = (
     f"        # Cast's receiver consumes syncDelay from bridge config even while idle.  {MARKER}\n"
-    "        underlying = (\n"
-    "            self.mass.players.get_player(self.underlying_player_id)\n"
-    "            if self.underlying_player_id else None\n"
+    "        cast_bridge_manager = self._get_cast_bridge_manager()\n"
+    "        cast_bridge = (\n"
+    "            cast_bridge_manager is not None\n"
+    "            and cast_bridge_manager.get_bridge_by_client_id(self.protocol_id) is not None\n"
     "        )\n"
-    '        cast_bridge = underlying is not None and underlying.provider.domain == "chromecast"\n'
-    "        if (\n"
-    "            cast_bridge\n"
-    "            or (\n"
-    "                player_role is not None\n"
-    "                and not _OUTPUT_DELAY_COMMANDS.isdisjoint(player_role.state_supported_commands)\n"
-    "            )\n"
-    "        ):\n"
+    "        if cast_bridge or self.supports_static_delay:\n"
     "            entries.append(\n"
 )
 

@@ -122,44 +122,48 @@ EDITS: dict[str, list[tuple[str, str]]] = {
     ],
     PROVIDER: [
         (
-            'SENDSPIN_FORMAT_AUTOMATIC = "automatic"\n',
-            'SENDSPIN_FORMAT_AUTOMATIC = "automatic"\n'
+            "_OUTPUT_DELAY_COMMANDS = frozenset({PlayerCommand.SET_OUTPUT_DELAY, PlayerCommand.SET_STATIC_DELAY})\n",
+            "_OUTPUT_DELAY_COMMANDS = frozenset({PlayerCommand.SET_OUTPUT_DELAY, PlayerCommand.SET_STATIC_DELAY})\n"
             f'CONF_SENDSPIN_OPUS_BITRATE = "sendspin_opus_bitrate"  {MARKER}\n'
             "# bits per second; 0 leaves the encoder's own default\n"
             "SENDSPIN_OPUS_BITRATES = (0, 48000, 64000, 96000, 128000, 160000, 192000, 256000)\n",
         ),
         (
-            "                sample_rate_entry.depends_on_value = SENDSPIN_FORMAT_AUTOMATIC\n"
-            "                entries.append(sample_rate_entry)\n"
-            "\n",
-            "                sample_rate_entry.depends_on_value = SENDSPIN_FORMAT_AUTOMATIC\n"
-            "                entries.append(sample_rate_entry)\n"
-            f"                entries.append(  {MARKER}\n"
-            "                    ConfigEntry(\n"
-            "                        key=CONF_SENDSPIN_OPUS_BITRATE,\n"
-            "                        type=ConfigEntryType.INTEGER,\n"
-            '                        category="protocol_generic",\n'
-            "                        default_value=0,\n"
-            "                        options=[\n"
-            "                            ConfigValueOption(\n"
-            "                                rate,\n"
-            '                                title="Encoder default" if rate == 0 else f"{rate // 1000} kb/s",\n'
-            "                            )\n"
-            "                            for rate in SENDSPIN_OPUS_BITRATES\n"
-            "                        ],\n"
-            '                        description="Opus bitrate for this player; only used when the '
+            # next to the playback quality entry, which from 2.11 replaces the
+            # preferred format and sample rate entries this used to follow
+            "            entries.append(quality_entry)\n"
+            "        entries.append(_CROSSFADE_DIFFERENT_SAMPLE_RATES_HIDDEN)\n",
+            "            entries.append(quality_entry)\n"
+            f"            entries.append(  {MARKER}\n"
+            "                ConfigEntry(\n"
+            "                    key=CONF_SENDSPIN_OPUS_BITRATE,\n"
+            "                    type=ConfigEntryType.INTEGER,\n"
+            '                    category="protocol_generic",\n'
+            "                    default_value=0,\n"
+            "                    options=[\n"
+            "                        ConfigValueOption(\n"
+            "                            rate,\n"
+            '                            title="Encoder default" if rate == 0 else f"{rate // 1000} kb/s",\n'
+            "                        )\n"
+            "                        for rate in SENDSPIN_OPUS_BITRATES\n"
+            "                    ],\n"
+            '                    description="Opus bitrate for this player; only used when the '
             'stream is Opus.",\n'
-            "                        advanced=True,\n"
-            "                    )\n"
+            "                    advanced=True,\n"
+            "                    # a bridge is streamed uncompressed, same as the quality entry\n"
+            "                    hidden=quality_entry.hidden,\n"
             "                )\n"
-            "\n",
+            "            )\n"
+            "        entries.append(_CROSSFADE_DIFFERENT_SAMPLE_RATES_HIDDEN)\n",
         ),
         (
             "    async def on_config_updated(self) -> None:\n"
             '        """Handle logic when the PlayerConfig is first loaded or updated."""\n'
+            "        await super().on_config_updated()\n"
             "        await self._apply_preferred_format()\n",
             "    async def on_config_updated(self) -> None:\n"
             '        """Handle logic when the PlayerConfig is first loaded or updated."""\n'
+            "        await super().on_config_updated()\n"
             f"        self._apply_opus_bitrate()  {MARKER}\n"
             "        await self._apply_preferred_format()\n",
         ),

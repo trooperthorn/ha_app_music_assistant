@@ -6,23 +6,27 @@ the stream is then taken from whichever of the item's providers reports the
 best quality (the playback user's provider filter being the only steer). A
 track that is both on Spotify and on disk streams from Spotify however the
 user found it, including from the fork frontend's Filesystem listing, which
-is what put Spotify over its request budget. This script edits two installed
+is what put Spotify over its request budget. This script edits four installed
 modules at image build time:
 
 - ``player_queues/queue_loader.py``: when an item handed to ``play_media``
   carries a uri that names a loaded provider instance other than the library
   (``filesystem_local--xyz://track/...``), every queue item that request
   produces remembers it as ``extra_attributes["preferred_provider"]``.
-- ``streams/audio.py``: ``get_stream_details`` puts that provider in front of
-  the quality order, the same way the user's provider filter already is, so
+- ``streams/audio.py``: stream selection pins the item's copy on that provider,
+  the mechanism server 2.11 uses for the copy a listing had for an item, so
   the stream comes from it when it can serve the item and falls back to the
-  others otherwise.
+  others otherwise. The pin holds against per-track quality ranking and
+  quality upgrades, as the server's own pin does for an audiobook.
+- ``player_queues/helpers.py`` and ``providers/builtin``: the local-only marker
+  of a playlist entry (below) reaches the queue item of that entry.
 
 An explicit local-only request prefixes that same uri with ``local-only:``.
 For a builtin M3U, which reconstructs media items instead of returning its raw
 path, the equivalent entry directive is
-``#EXTPROV:local_only||<provider-instance>``. The marker is consumed before
-queue resolution. The queue item then also carries
+``#EXTPROV:local_only||<provider-instance>``. It stays on the track as a mapping no
+provider serves, and whatever puts that track on a queue (playing the playlist,
+autoplay, a dynamic refill) reads it there. The queue item then also carries
 ``extra_attributes["strict_provider"]``. The provider must be loaded,
 available, and non-streaming; selection and capacity retries may not widen
 outside that provider instance or domain.
@@ -33,7 +37,7 @@ fails loudly when an anchor is gone, so a server release that reshapes either
 module breaks the image build (and the sync pull request) instead of silently
 shipping without the feature. Running it twice is a no-op.
 
-Usage: ``python play_source_steer.py [queue_loader.py streams/audio.py]``.
+Usage: ``python play_source_steer.py [queue_loader.py streams/audio.py helpers.py builtin/__init__.py]``.
 Without paths the installed modules are located through ``importlib``.
 """
 
@@ -46,13 +50,15 @@ MARKER = "# trooperthorn: play_source_steer"
 
 QUEUE_LOADER = "music_assistant.controllers.player_queues.queue_loader"
 STREAMS_AUDIO = "music_assistant.controllers.streams.audio"
+QUEUE_HELPERS = "music_assistant.controllers.player_queues.helpers"
+BUILTIN = "music_assistant.providers.builtin"
 
 EDITS: dict[str, list[tuple[str, str]]] = {
     QUEUE_LOADER: [
         # a place to remember which resolved items asked for a source
         (
-            "        media_items: list[MediaItemType] = []\n        # the subset of media_items the user explicitly picked to play next\n",
-            "        media_items: list[MediaItemType] = []\n"
+            "        media_items: list[ResolvedItem] = []\n        # the subset of media_items the user explicitly picked to play next\n",
+            "        media_items: list[ResolvedItem] = []\n"
             f"        steered: dict[int, tuple[str, bool]] = {{}}  {MARKER}\n"
             "        # the subset of media_items the user explicitly picked to play next\n",
         ),
@@ -65,50 +71,55 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             f"                steer_uri, strict_provider = self._play_source_steer(item)  {MARKER}\n"
             "                try:\n",
         ),
-        # the uri as the caller wrote it, before it resolves to the library item
+        # the uri as the caller wrote it, with the local-only prefix taken off, before
+        # it resolves to the library item
         (
-            "                    media_item: MediaItemType | ItemMapping | BrowseFolder\n"
-            "                    if isinstance(item, str):\n"
-            "                        media_item = await self.mass.music.get_item_by_uri(item)\n",
-            "                    media_item: MediaItemType | ItemMapping | BrowseFolder\n"
-            "                    if isinstance(item, str):\n"
-            "                        media_item = await self.mass.music.get_item_by_uri(steer_uri)\n",
+            "                    requested = item\n",
+            "                    requested = item\n"
+            "                    if isinstance(requested, str):\n"
+            "                        requested = steer_uri\n",
         ),
         (
-            "                    if isinstance(media_item, ItemMapping):\n"
-            "                        # Resolve any ItemMapping to its full media item, exactly as the str-uri\n",
+            "                    media_item = await self._resolve_play_media_entry(requested, playback_user)\n",
+            "                    media_item = await self._resolve_play_media_entry(requested, playback_user)\n"
             f"                    if steer_uri is None:  {MARKER}\n"
             '                        steer_uri = getattr(media_item, "uri", None)\n'
             "                    steer_provider = self._play_source_provider(\n"
             "                        steer_uri, strict_provider\n"
-            "                    )\n"
-            "                    if isinstance(media_item, ItemMapping):\n"
-            "                        # Resolve any ItemMapping to its full media item, exactly as the str-uri\n",
+            "                    )\n",
         ),
         # every item the request produced carries its source
         (
             "                        media_items += resolved_items\n"
-            "                        if plays_next_track:\n"
-            "                            play_next_items += resolved_items\n",
+            "                        if finite_parent is not None and resolved_items:\n",
             "                        media_items += resolved_items\n"
             f"                        if steer_provider:  {MARKER}\n"
             "                            steer_value = (steer_provider, strict_provider is not None)\n"
             "                            steered.update((id(x), steer_value) for x in resolved_items)\n"
-            "                        if plays_next_track:\n"
-            "                            play_next_items += resolved_items\n",
+            "                        if finite_parent is not None and resolved_items:\n",
         ),
         (
             "        queue_items: list[QueueItem] = [\n"
-            '            build_queue_item(queue_id, cast("PlayableMediaItemType", x))\n'
-            "            for x in media_items\n"
-            "            if x and x.available\n"
+            "            build_queue_item(\n"
+            "                queue_id,\n"
+            '                cast("PlayableMediaItemType", resolved.item),\n'
+            "                userid=playback_userid,\n"
+            "                origin=resolved.origin,\n"
+            "            )\n"
+            "            for resolved in media_items\n"
+            "            if resolved.look_up_when_played or can_be_enqueued(resolved.item)\n"
             "        ]\n",
             f"        queue_items: list[QueueItem] = []  {MARKER}\n"
-            "        for x in media_items:\n"
-            "            if not (x and x.available):\n"
+            "        for resolved in media_items:\n"
+            "            if not (resolved.look_up_when_played or can_be_enqueued(resolved.item)):\n"
             "                continue\n"
-            '            queue_item = build_queue_item(queue_id, cast("PlayableMediaItemType", x))\n'
-            "            if steer := steered.get(id(x)):\n"
+            "            queue_item = build_queue_item(\n"
+            "                queue_id,\n"
+            '                cast("PlayableMediaItemType", resolved.item),\n'
+            "                userid=playback_userid,\n"
+            "                origin=resolved.origin,\n"
+            "            )\n"
+            "            if steer := steered.get(id(resolved)):\n"
             "                steer_provider, strict_steer = steer\n"
             '                queue_item.extra_attributes["preferred_provider"] = steer_provider\n'
             "                if strict_steer:\n"
@@ -206,21 +217,31 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             "            )\n"
             "            # cached details of an excluded instance are exactly what we select away from\n",
         ),
+        # 2.11 ranks a pinned copy ahead of everything else and treats "preferred" only as
+        # the set of the user's own accounts, so the steer becomes the pin. As the server
+        # does for an audiobook, the pin is held against per-track ranking and upgrades.
         (
-            "            candidates = self._get_streamdetail_candidates(\n"
-            "                media_item.provider_mappings,\n"
-            "                preferred_providers,\n"
-            "                excluded_provider_instances,\n"
-            "            )\n",
-            f'            if steer := queue_item.extra_attributes.get("preferred_provider"):  {MARKER}\n'
-            "                preferred_providers = [steer, *preferred_providers]\n"
-            "            if strict_provider:\n"
-            "                preferred_providers = [strict_provider]\n"
-            "            candidates = self._get_streamdetail_candidates(\n"
-            "                media_item.provider_mappings,\n"
-            "                preferred_providers,\n"
-            "                excluded_provider_instances,\n"
+            "            policy = read_stream_source_policy(mass, queue_item.queue_id)\n",
+            "            policy = read_stream_source_policy(mass, queue_item.queue_id)\n"
+            f'            steer = strict_provider or queue_item.extra_attributes.get("preferred_provider")  {MARKER}\n'
+            "            steer_copies = sorted(\n"
+            "                (mapping.provider_instance, mapping.item_id)\n"
+            "                for mapping in media_item.provider_mappings\n"
+            "                if steer\n"
+            "                and mapping.available\n"
+            "                and steer in (mapping.provider_instance, mapping.provider_domain)\n"
             "            )\n"
+            "            if steer_copies or strict_provider:\n"
+            "                pinned = steer_copies[0] if steer_copies else pinned\n"
+            "                policy = replace(policy, upgrade_below=None)\n"
+            "                if policy.mode == StreamSourceMode.BEST_QUALITY_PER_TRACK:\n"
+            "                    policy = replace(policy, mode=StreamSourceMode.BEST_QUALITY)\n",
+        ),
+        # A strict play fails before the server searches other providers for the track.
+        (
+            "            candidates = streamdetail_candidates(allowed, sources.stand_ins)\n"
+            "            if not candidates and allowed is not None:\n",
+            "            candidates = streamdetail_candidates(allowed, sources.stand_ins)\n"
             "            if strict_provider:\n"
             "                candidates = [\n"
             "                    (mapping, provider)\n"
@@ -232,7 +253,8 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             "                    raise MediaNotFoundError(\n"
             '                        f"Local-only provider {strict_provider!r} cannot serve "\n'
             '                        f"{queue_item.name} ({queue_item.uri})"\n'
-            "                    )\n",
+            "                    )\n"
+            "            if not candidates and allowed is not None:\n",
         ),
         (
             "        all_candidate_instances = {\n"
@@ -241,7 +263,7 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             "                queue_item.media_item.provider_mappings if queue_item.media_item else ()\n"
             "            )\n"
             "            if mapping.available\n"
-            "            for provider in self._get_mapping_providers(mapping)\n"
+            "            for provider in self._source_selection.get_stream_providers(mapping, sources.usable)\n"
             "        }\n",
             f'        strict_provider = queue_item.extra_attributes.get("strict_provider")  {MARKER}\n'
             "        all_candidate_instances = {\n"
@@ -250,7 +272,7 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             "                queue_item.media_item.provider_mappings if queue_item.media_item else ()\n"
             "            )\n"
             "            if mapping.available\n"
-            "            for provider in self._get_mapping_providers(mapping)\n"
+            "            for provider in self._source_selection.get_stream_providers(mapping, sources.usable)\n"
             "            if not strict_provider\n"
             "            or (\n"
             "                not provider.is_streaming_provider\n"
@@ -264,6 +286,44 @@ EDITS: dict[str, list[tuple[str, str]]] = {
             "        match_pending = (\n"
             f"            not strict_provider  {MARKER}\n"
             "            and allow_provider_match\n",
+        ),
+    ],
+    QUEUE_HELPERS: [
+        # every queue item is built here, whichever way its track was resolved
+        (
+            "    queue_item.userid = userid\n",
+            "    queue_item.userid = userid\n"
+            f"    # the one local source a playlist entry may play from  {MARKER}\n"
+            "    if markers := [\n"
+            "        mapping\n"
+            '        for mapping in getattr(media_item, "provider_mappings", ())\n'
+            '        if mapping.provider_domain == "local_only"\n'
+            "    ]:\n"
+            "        # a marker that names no single source matches no provider, so the play is refused\n"
+            '        source = (markers[0].item_id if len(markers) == 1 else "") or "local_only"\n'
+            '        queue_item.extra_attributes["preferred_provider"] = source\n'
+            '        queue_item.extra_attributes["strict_provider"] = source\n',
+        ),
+    ],
+    BUILTIN: [
+        # an entry whose sources are all away is looked up in the library, whose item has the
+        # streaming copies and not the marker
+        (
+            "        if any(pm.available for pm in media_item.provider_mappings):\n"
+            "            return media_item\n",
+            f"        # a local-only entry stays as it is, also while its source is away  {MARKER}\n"
+            '        if any(p.domain == "local_only" for p in item.providers):\n'
+            "            return media_item\n"
+            "        if any(pm.available for pm in media_item.provider_mappings):\n"
+            "            return media_item\n",
+        ),
+        # the repair at startup takes the sources of a bare entry from its library item
+        (
+            "                        item.providers = enriched.providers\n",
+            "                        item.providers = [\n"
+            '                            *(p for p in item.providers if p.domain == "local_only"),\n'
+            "                            *enriched.providers,\n"
+            "                        ]\n",
         ),
     ],
 }

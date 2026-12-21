@@ -76,19 +76,23 @@ Anchor patches:
   switches receiver and amplifier zones to the Chromecast feed input with it.
 - `play_source_steer.py`: a play request whose uri names a provider instance
   (`filesystem_local--xyz://track/...`) marks the queue items it produces with
-  `extra_attributes.preferred_provider`, and stream resolution tries that
-  provider before the quality order (the same way the playback user's
-  provider filter already is), falling back to the others when it cannot
-  serve the item. Without it every uri resolves to the library item and the
+  `extra_attributes.preferred_provider`, and stream resolution pins the
+  item's copy on that provider (the mechanism server 2.11 uses for the copy a
+  listing had for an item, which ranks ahead of local preference, the user's
+  own accounts and quality), falling back to the others when it cannot serve
+  the item. The pin holds against per-track quality ranking and quality
+  upgrades, as the server's own pin does for an audiobook. Without it every uri resolves to the library item and the
   stream comes from the best-quality provider, so a track that is on Spotify
   and on disk streams from Spotify even from the Filesystem listing. The
   fork frontend's library manager sends such uris for a listing narrowed to
   one source.
   A caller that requires local playback prefixes a direct play uri with
   `local-only:`. A builtin M3U entry uses
-  `#EXTPROV:local_only||<provider-instance>` because server 2.10.4 parses the
-  raw path but reconstructs playlist tracks from their provider mappings,
-  so a path prefix alone is not preserved into queue loading. Both forms set
+  `#EXTPROV:local_only||<provider-instance>` next to the `#EXTPROV` line of its
+  local copy, because the server reconstructs playlist tracks from those
+  lines, so a path prefix alone is not preserved into queue loading. The
+  marker stays on the track and is read where queue items are built, so it
+  holds however the track is queued, also while its source is away. Both forms set
   `extra_attributes.strict_provider` on the resulting queue item. The named
   provider must be loaded, available, and non-streaming; initial selection,
   cached details, and capacity retries stay inside that instance/domain, and
@@ -103,7 +107,8 @@ Anchor patches:
   applies the setting next to the preferred format. The fork frontend's
   web player uses it as the lower rungs of its adaptive mode and from the
   phone layout's menu. Its fixtures are pinned to the aiosendspin release
-  the server pins (11.0.0 for 2.10.15).
+  the server pins (14.0.0 for 2.11.1). From 2.11 the setting sits next to
+  the playback quality entry, which replaced the preferred format entries.
 - `sendspin_availability.py`: makes a Sendspin player's availability follow
   its client. aiosendspin emits a client-level availability event when a
   client becomes occupied (for example by a solo stopped group), but it does
@@ -120,21 +125,21 @@ Anchor patches:
   role does not advertise the generic delay command, hiding the setting while
   idle. Other bridges retain capability-gated delay controls.
 - `sendspin_cast_status.py`: publishes bounded Cast receiver state transitions
-  (`connecting`, `connected`, `playing`, `stopped`, `error`, `disconnected`) on
-  its derived Sendspin player's `extra_attributes.sendspin_cast_state` for
-  HTTP/ingress clients. On failure it adds a bounded
+  (`connecting`, `connected`, `playing`, `stopped`, `error`, `disconnected`) as
+  the player's `extra_attributes.sendspin_cast_state` for HTTP/ingress
+  clients. From 2.11 a player serves the extra attributes of its device
+  protocol only, so the state is written there, not on the Sendspin bridge. On failure it adds a bounded
   `sendspin_cast_failure` code (`device_unavailable`, `launch_timeout`,
   `launch_failed`, `receiver_error`, or `audio_unsupported`) and resolves the
-  pending play request promptly. It suppresses duplicate events and does not
-  expose receiver log text.
+  pending play request promptly. The state is removed when the bridge stops,
+  except the reason a device lost its Sendspin output. It suppresses duplicate
+  events and does not expose receiver log text.
 - `sendspin_timing_status.py`: copies only client-reported output delay,
-  startup lead, and minimum buffer values to the Sendspin player's event state.
+  startup lead, and minimum buffer values to the Sendspin protocol's attributes,
+  and adds those of a Sendspin client riding on another protocol (the Cast
+  receiver app) to the attributes its player publishes.
   Missing reports remain unknown, and a replacement connection clears old
   reports rather than treating a saved configuration value as an acknowledgement.
-- `sendspin_controller_switch.py`: advertises the controller `switch` command
-  already handled by the pinned aiosendspin server. It cycles playing groups
-  and prioritizes rejoining the client's previous group after a leave; the
-  browser SDK still sends it only when advertised by the server.
 - `sendspin_discovery_status.py`: adds an admin-scoped, read-only
   `sendspin/discovery_status` command. It reports listener, advertising,
   client-discovery, manual-address validity, and connected-client status
@@ -143,48 +148,60 @@ Anchor patches:
   The same patch provides `sendspin/display_capabilities` at player-control
   scope; the frontend checks its `browser_display_pairing` flag before opening
   a display connection during a frontend-first release.
-- `sendspin_non_audio_clients.py`: classifies artwork, color and controller-only
-  clients as non-audio devices, so they cannot be selected as speakers.
-  A browser `Music Assistant Display` client is account-paired through the
-  existing web pairing command and kept private to its authenticated session.
+- `sendspin_non_audio_clients.py`: a client that negotiated no known role
+  family becomes a non-audio device with no features, so it cannot be
+  selected as a speaker (server 2.11 classifies artwork, color and
+  controller-only clients itself; an unknown role still fell through to an
+  audio player). A browser `Music Assistant Display` client is account-paired
+  through the existing web pairing command and kept private to its
+  authenticated session.
 - `sendspin_source_status.py`: adds an admin-scoped, read-only status command
   for connected source clients, reported signal, selected destination, PCM
-  activity, and the configured latency target. Its `api_version: 1` gates the
+  activity, and the latency target (a fixed 500 ms from 2.11, where the source
+  role moved into the Sendspin provider and lost its setting; the command
+  names keep their `sendspin_source/` prefix). Its `api_version: 1` gates the
   frontend source controls during frontend-first releases. It does not claim an acoustic
   end-to-end latency measurement.
 - `artist_bio_provenance.py`: records which provider supplied an artist's
   selected biography (`description_source`) and when Music Assistant observed
   it (`description_observed_at`), because the pinned metadata merge otherwise
   discards that. It edits the metadata model, the metadata enrichment
-  controller and the artists controller; a biography edited by hand in the
-  library is marked `manual` and kept across later provider refreshes.
+  controller and the artists controller. From 2.11 the server ranks whole
+  metadata sources, so each artist source is stamped with its provider before
+  ranking and the winner's stamp is stored; a biography edited by hand in the
+  library is marked `manual` and kept across later provider refreshes. A
+  refresh from a provider's item names that provider and never becomes
+  `manual`.
   Biographies stored before the patch stay unattributed until the next
   metadata refresh. The timestamp is when the text was observed, not when the
   provider wrote it.
+- `library_last_played.py`: adds a `last_played` field to the album, artist
+  and playlist models. The server stores that time for every library item and
+  sorts by it, but only the track model has the field, so the fork frontend's
+  Last played column stayed empty for the others. It is the time of the last
+  play by anyone in the home, as it is for a track. Full rows carry it; a
+  listing's short rows say 0, as they do for a track.
 
 Plugin providers:
 
-- `playlist_bridge.py`: a plugin provider registering a
-  `playlist_bridge/migrate_playlist` command that migrates a library
-  playlist's tracks into another provider's own playlist, reusing only the
-  already-merged, safe parts of the upstream playlist pipeline
-  (`export_playlist`, `import_playlist` with library matching, and the
-  generic `create_playlist`/`add_playlist_tracks`). It exists because the
-  fork frontend's "Migrate Playlist" dialog calls a command upstream never
-  shipped in a mergeable form (server PR #5926, closed unmerged with
-  unresolved authorization and false-success bugs); a reworked version
-  merged upstream as PR #5989 for server 2.11.0, so this plugin is a bridge
-  for the 2.10.x line only and retires itself once the pin crosses 2.11.0
-  (`tests/test_patches.py` carries the tripwire; see `docs/decisions.md`).
+- `playlist_bridge.py`: a plugin provider registering
+  `playlist_bridge/archive_playlists`, which copies library playlists into
+  the builtin provider as local `.m3u` files in one background task. The task
+  acts as the user that started it: it copies only what that user may see, and
+  the copies belong to that user under the server's default sharing. Until
+  server 2.11 it also carried the fork's own playlist migration; the server
+  now ships `music/playlists/migrate_playlist` itself, so
+  `playlist_bridge/migrate_playlist` only forwards to that command for fork
+  frontends that still call the old name. See
+  [playlist-bridge-vs-upstream.md](playlist-bridge-vs-upstream.md).
 - `folder_browser.py`: a plugin provider registering a
-  `config/providers/browse_path` command that lists the folders under the
-  app's music roots (`/music`, the drive this app mounts; `/media`;
-  `/share`), each path checked with the server's own `is_safe_path` against
-  those roots so nothing else in the container can be listed, under the
-  same scope that saves a provider config. The fork frontend's folder
-  picker calls it from the Filesystem provider's setup and reconfigure
-  flows, so the path is picked rather than typed. The server has no
-  directory listing of its own outside a configured provider. Originally an
+  `config/providers/browse_path` command that lists the folders in the
+  server's own media storage locations, under the same scope that saves a
+  provider config. Locations and listing come from the 2.11 storage
+  controller, which refuses any other path, so only folders are offered that
+  a Local files source accepts. Fork frontends up to v2026.12.06.1 call it
+  from the Filesystem provider's setup and reconfigure flows; newer ones use
+  the server's own folder entry. Originally an
   anchor patch on the providers config controller; moved to a plugin
   because the handler had no dependency on that controller (see
   `docs/decisions.md`).

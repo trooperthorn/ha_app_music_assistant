@@ -53,7 +53,7 @@ EDITS: list[tuple[str, str]] = [
         '            "api_version": 1,\n'
         '            "listener_active": server._tcp_site is not None,\n'
         '            "listen_address": self.mass.streams.bind_ip,\n'
-        '            "port": SENDSPIN_SERVER_PORT,\n'
+        '            "port": self.server_port,\n'
         '            "advertising_active": server._mdns_service is not None,\n'
         '            "advertise_address": self.mass.streams.publish_ip,\n'
         '            "client_discovery_active": server._mdns_browser is not None,\n'

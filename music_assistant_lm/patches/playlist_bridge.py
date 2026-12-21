@@ -1,43 +1,33 @@
 """
-Add a plugin that migrates a library playlist's tracks to another provider.
+Add a plugin that archives library playlists as local .m3u files.
 
-The fork frontend ships a "Migrate Playlist" dialog that calls
-``music/playlists/migrate_playlist``. That command does not exist in the
-server release this app pins: it first traced to music-assistant/server PR
-#5926 ("Migrate playlists between providers"), authored by the project's own
-lead maintainer but closed unmerged with several unresolved CRITICAL review
-findings from an automated reviewer, including a real authorization bug (a
-migration task could end up reading from a provider outside the calling
-user's permitted scope) and a false-success bug (claims a full migration when
-a destination provider silently dropped tracks). Porting that code as-is
-would import those bugs into this fork.
+On the 2.10.x line this plugin also carried the fork's own playlist
+migration, because ``music/playlists/migrate_playlist`` did not exist there
+(the first upstream attempt, music-assistant/server PR #5926, was closed
+unmerged with unresolved authorization and false-success findings). Server
+2.11.0 ships the reworked upstream command (PR #5989), and the fork's
+implementation was removed at the 2.11.1 pin: it was a strictly weaker copy,
+and four of the server functions it called changed shape in 2.11. See
+docs/playlist-bridge-vs-upstream.md for the comparison that decision rests on.
 
-Upstream later landed a reworked version in server PR #5989 (merged
-2026-09-03) under that same command name, shipping in server 2.11.0. This
-plugin bridges migration on the 2.10.x line. At 2.11.0, migration parity
-and archival replacement must be reviewed separately before retirement. ``tests/test_patches.py`` carries the tripwire that
-fails the build at that point; see docs/decisions.md.
+Two things remain here:
 
-Every other patch in this directory edits an already-existing installed
-file at an exact anchor. This one is different on purpose: instead of
-patching around the closed PR's bugs, it adds a small, self-contained
-**plugin provider** that reuses only the parts of the upstream playlist
-pipeline that are already merged and tested (``export_playlist``,
-``import_playlist`` with library matching, and the generic
-``MusicProvider.create_playlist``/``add_playlist_tracks`` used by the
-existing, safe ``music/playlists/create_playlist`` and
-``add_playlist_tracks`` commands), plus the one thing genuinely missing
-upstream: pushing the matched tracks into the destination provider's own
-playlist. See ``playlist_bridge/__init__.py`` for exactly what it does and
-does not reuse from the closed PR.
+- ``playlist_bridge/archive_playlists``, the bulk copy of library playlists
+  into the builtin provider. Upstream has no equivalent, so this is why the
+  plugin still exists.
+- ``playlist_bridge/migrate_playlist``, kept only as a forwarder to the
+  upstream command, because released fork frontends call it by this name.
+  It goes once the frontend calls ``music/playlists/migrate_playlist``.
 
-Music Assistant discovers providers by listing directories under its
-providers path at runtime (``os.listdir(PROVIDERS_PATH)`` in
-``music_assistant/mass.py``), not through a central registry file. Adding a
-new provider directory is therefore purely additive: it cannot conflict
-with any future upstream diff to an existing file, unlike an anchor-based
-edit. This script has no anchors to fail on; it always (re)writes the same
-three files (``manifest.json``, ``strings.json`` and ``__init__.py``).
+Every anchor patch in this directory edits an already-installed file. This
+one adds a small, self-contained **plugin provider** instead. Music Assistant
+discovers providers by listing directories under its providers path at
+runtime (``os.listdir(PROVIDERS_PATH)`` in ``music_assistant/mass.py``), not
+through a central registry file. Adding a new provider directory is therefore
+purely additive: it cannot conflict with any future upstream diff to an
+existing file, unlike an anchor-based edit. This script has no anchors to
+fail on; it always (re)writes the same three files (``manifest.json``,
+``strings.json`` and ``__init__.py``).
 
 Usage: ``python playlist_bridge.py [path/to/music_assistant/providers]``.
 Without a path the installed providers package is located through
@@ -57,23 +47,22 @@ MANIFEST_JSON = """\
   "stage": "stable",
   "domain": "playlist_bridge",
   "name": "Playlist Bridge",
-  "description": "Migrate a library playlist's tracks into another provider's own playlist.",
+  "description": "Archive library playlists as local playlists in Music Assistant.",
   "codeowners": ["@trooperthorn"],
   "requirements": [],
   "documentation": "https://github.com/trooperthorn/ha_app_music_assistant/blob/main/docs/upstream-review.md",
   "multi_instance": false,
   "builtin": true,
-  "icon": "swap-horizontal"
+  "icon": "archive-arrow-down"
 }
 """
 
 STRINGS_JSON = """\
 {
   "manifest": {
-    "description": "Migrate a library playlist's tracks into another provider's own playlist."
+    "description": "Archive library playlists as local playlists in Music Assistant."
   },
   "background_task": {
-    "playlist_bridge_migrate": "Migrate playlist {0} to {1}",
     "playlist_bridge_archive": "Archive playlists ({0})"
   }
 }
@@ -81,46 +70,27 @@ STRINGS_JSON = """\
 
 INIT_PY = '''\
 """
-Migrate a library playlist's tracks into a destination provider's own playlist.
+Archive library playlists as local .m3u playlists in the builtin provider.
 
 Added by trooperthorn/ha_app_music_assistant (see
 music_assistant_lm/patches/playlist_bridge.py for why this is a plugin
-rather than a patch, and docs/upstream-review.md for the security
-comparison against the closed upstream PR this replaces).
+rather than a patch).
 
-This deliberately does NOT port music-assistant/server PR #5926's matching
-engine: that PR's confidence-scoring code (in compare.py) had unresolved
-CRITICAL review findings including a provider-scope-escape bug and a
-false-success bug, and porting it would bring those bugs into this fork.
-Instead this plugin orchestrates only already-merged, already-tested
-upstream building blocks:
-
-- ``export_playlist`` / ``import_playlist(library_matching=True)`` (server
-  PR #3387) to get a library-scoped, matched copy of the source playlist.
-- The generic ``MusicProvider.create_playlist`` / ``add_playlist_tracks``
-  methods every playlist-capable provider already implements, via the
-  same safe controller commands the frontend already uses for manual
-  playlist creation (``music/playlists/create_playlist`` and
-  ``add_playlist_tracks``).
-
-The destination provider is resolved by filtering the CALLING USER's own
-configured provider list (``self.mass.music.providers``) by instance id
-then by domain, rather than calling ``self.mass.get_provider(domain)``
-directly. The latter returns the first globally loaded instance of a
-domain regardless of whether the caller's session is actually scoped to
-it, which is exactly the authorization bug flagged on the closed PR.
+Playlist migration is the server's own ``music/playlists/migrate_playlist``
+from 2.11. ``playlist_bridge/migrate_playlist`` only forwards to it, for the
+fork frontends that still call the old command name.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from music_assistant_models.auth import Scope
-from music_assistant_models.enums import MediaType, ProviderFeature
+from music_assistant_models.enums import PlaylistMatchPolicy
 from music_assistant_models.errors import (
+    InsufficientPermissions,
     InvalidDataError,
     MusicAssistantError,
-    ProviderUnavailableError,
 )
 
 from music_assistant.controllers.tasks.context import (
@@ -128,8 +98,11 @@ from music_assistant.controllers.tasks.context import (
     set_current_task_report,
     update_current_task_progress_from_index,
 )
-from music_assistant.helpers.security import is_safe_name
-from music_assistant.models.music_provider import MusicProvider
+from music_assistant.controllers.webserver.helpers.auth_middleware import (
+    get_current_user,
+    has_scope,
+    set_current_user,
+)
 from music_assistant.models.plugin import PluginProvider
 
 if TYPE_CHECKING:
@@ -141,10 +114,6 @@ if TYPE_CHECKING:
     from music_assistant_models.media_items import Playlist
     from music_assistant_models.provider import ProviderManifest
 
-# playlist creation needs at least one of these; PLAYLIST_CREATE is deprecated
-# in favour of PLAYLIST_CREATE_TRACKS but some providers still only report it
-PLAYLIST_CREATE_FEATURES = (ProviderFeature.PLAYLIST_CREATE, ProviderFeature.PLAYLIST_CREATE_TRACKS)
-
 
 async def setup(
     mass: MusicAssistant, manifest: ProviderManifest, config: ProviderConfig
@@ -154,7 +123,7 @@ async def setup(
 
 
 class PlaylistBridgeProvider(PluginProvider):
-    """Bridges a library playlist's matched tracks into another provider's playlist."""
+    """Archives library playlists locally; forwards migration to the server's own command."""
 
     _unregister_handles: list[Callable[[], None]]
 
@@ -178,213 +147,33 @@ class PlaylistBridgeProvider(PluginProvider):
         for unregister in getattr(self, "_unregister_handles", []):
             unregister()
 
-    def _resolve_destination(self, destination_provider: str) -> MusicProvider:
-        """
-        Resolve a caller-supplied destination to a provider the caller may use.
-
-        Filters the caller's own configured provider instances rather than
-        looking the domain up globally, so a request cannot target a
-        provider instance outside the caller's own configuration. This is
-        the fix for the scope-escape bug flagged on the closed upstream PR.
-        """
-        # mirrors upstream #5989: self.mass.music.providers only applies user
-        # scope filtering, so an unavailable instance would otherwise be
-        # selected here and only fail once the background task actually
-        # runs. Exclude unavailable instances before matching, preserving
-        # instance_id-then-domain precedence.
-        available_providers = [item for item in self.mass.music.providers if item.available]
-        provider = next(
-            (item for item in available_providers if item.instance_id == destination_provider),
-            None,
-        ) or next(
-            (item for item in available_providers if item.domain == destination_provider),
-            None,
-        )
-        if provider is None:
-            msg = f"{destination_provider} is not one of your configured providers"
-            raise ProviderUnavailableError(msg)
-        if not isinstance(provider, MusicProvider):
-            msg = f"{destination_provider} is not a music provider"
-            raise InvalidDataError(msg)
-        # mirrors upstream #5989: migration destinations are limited to Music
-        # Assistant itself or an actual streaming provider, so a migration
-        # cannot silently duplicate into a fixed local catalog it doesn't own.
-        if provider.domain != "builtin" and not provider.is_streaming_provider:
-            msg = "Playlists can only be migrated to Music Assistant or a streaming provider"
-            raise InvalidDataError(msg)
-        # mirror the core create_playlist check exactly: PLAYLIST_CREATE is
-        # deprecated in favour of PLAYLIST_CREATE_TRACKS but some providers
-        # (filesystem_local among them) still declare only the old one, and
-        # the core controller accepts either for a track playlist. Requiring
-        # the new flag on its own would reject destinations core allows.
-        if not any(feature in provider.supported_features for feature in PLAYLIST_CREATE_FEATURES):
-            msg = f"{provider.name} does not support creating playlists"
-            raise InvalidDataError(msg)
-        # mirrors upstream #5989: creating a playlist is not enough, the
-        # destination must also support editing it afterwards to add tracks.
-        if ProviderFeature.PLAYLIST_TRACKS_EDIT not in provider.supported_features:
-            msg = f"{provider.name} does not support editing playlists"
-            raise InvalidDataError(msg)
-        # mirrors upstream #5989: some providers can create playlists but
-        # cannot actually serve track-type media (e.g. podcast/audiobook-only
-        # providers), so reject those explicitly rather than fail deep inside
-        # the migration task.
-        if MediaType.TRACK not in provider.supported_media_types:
-            msg = f"{provider.name} does not support track playlists"
-            raise InvalidDataError(msg)
-        return provider
-
     async def migrate_playlist(
         self,
         db_playlist_id: str,
         destination_provider: str,
-        match_policy: str = "best_effort",
+        match_policy: str = "same_recording",
         name: str | None = None,
     ) -> BackgroundTask:
         """
-        Queue migrating a library playlist's tracks to a destination provider's own playlist.
+        Forward to the server's own ``music/playlists/migrate_playlist``.
+
+        Kept because released fork frontends call this command name. All
+        validation, scoping, matching and reporting are the server's.
 
         :param db_playlist_id: Library playlist id to migrate.
-        :param destination_provider: Instance id or domain of a provider the
-            caller is configured to use.
-        :param match_policy: ACCEPTED FOR FRONTEND REQUEST-SHAPE COMPATIBILITY
-            ONLY. IT HAS NO EFFECT IN THIS BRIDGE. Upstream's own
-            ``migrate_playlist`` (server PR #5989, shipping in server
-            2.11.0) implements this for real as a typed
-            ``PlaylistMatchPolicy`` defaulting to ``SAME_RECORDING``. The
-            already-merged matching pipeline this plugin calls into
-            (``import_playlist`` / ``match_imported_playlist_tracks``)
-            exposes no confidence knob, so every value passed here currently
-            produces the same best-effort metadata match regardless of what
-            the caller asked for. Do not treat this parameter as honoured;
-            a real policy distinction only exists once the server pin
-            reaches 2.11.0, at which point this bridge is retired (see
-            docs/playlist-bridge-vs-upstream.md). Disabling the policy
-            selector in the frontend UI is a separate change in a different
-            repository, not something this plugin can or should fake.
-        :param name: Optional name for the new playlist; defaults to the
-            source playlist's name.
+        :param destination_provider: Instance id or domain of the destination.
+        :param match_policy: A ``PlaylistMatchPolicy`` value. It is honoured
+            now; the fork's own migration on 2.10.x ignored it.
+        :param name: Optional name for the new playlist.
         """
-        # resolve and validate before scheduling any work
-        destination = self._resolve_destination(destination_provider)
-        playlist = await self.mass.music.playlists.get_library_item(int(db_playlist_id))
-        # mirrors upstream #5989: a dynamic (smart) playlist has no fixed
-        # track list to export, so migrating it does not make sense.
-        if playlist.is_dynamic:
-            msg = "Dynamic playlists can not be migrated"
-            raise InvalidDataError(msg)
-        # mirrors upstream #5989's intent (there enforced via
-        # allowed_provider_instances / get_current_user): the SOURCE
-        # playlist's own provider must also be one of the caller's
-        # available, configured providers, not merely the destination.
-        # self.mass.music.providers is already scoped to the caller for
-        # this fork's purposes (see _resolve_destination above); "builtin"
-        # is always allowed since library playlists live there regardless
-        # of provider scope.
-        available_instance_ids = {p.instance_id for p in self.mass.music.providers if p.available}
-        if not any(
-            mapping.provider_domain == "builtin" or mapping.provider_instance in available_instance_ids
-            for mapping in playlist.provider_mappings
-        ):
-            msg = f"{playlist.name} is not available from one of your configured providers"
-            raise ProviderUnavailableError(msg)
-        destination_name = name or playlist.name
-        # mirrors upstream #5989: validate the destination playlist name the
-        # same way core's own create_playlist path does, rejecting path
-        # separators and traversal components.
-        if not is_safe_name(destination_name):
-            msg = f"{destination_name} is not a valid Playlist name"
-            raise InvalidDataError(msg)
-        del match_policy  # accepted, not honoured; see docstring above
-        return self.mass.tasks.run_background_task(
-            name=f"Migrate playlist {playlist.name} to {destination.name}",
-            handler=lambda: self._migrate_playlist(playlist, destination, destination_name),
-            translation_key="playlist_bridge_migrate",
-            translation_owner=self.translation_owner,
-            translation_args=[playlist.name, destination.name],
-            metadata={
-                "task_domain": "playlist_bridge_migrate",
-                "playlist_id": str(playlist.item_id),
-                "playlist_name": playlist.name,
-                "destination_provider": destination.instance_id,
-            },
-            allow_retry=True,
-            priority=True,
-        )
-
-    async def _migrate_playlist(
-        self, playlist: Playlist, destination: MusicProvider, destination_name: str
-    ) -> None:
-        """Do the actual export, match and cross-provider write."""
-        builtin = self.mass.get_provider("builtin")
-        if builtin is None or not isinstance(builtin, MusicProvider):
-            msg = "builtin provider is not available"
-            raise ProviderUnavailableError(msg)
-
-        m3u_data = await self.mass.music.playlists.export_playlist(playlist.item_id)
-        # a throwaway builtin copy, matched against the destination provider only;
-        # awaited directly rather than through import_playlist's background-task
-        # wrapper so this handler controls sequencing without polling the tasks
-        # controller
-        matched_playlist = await builtin.import_playlist(m3u_data)
         try:
-            await builtin.match_imported_playlist_tracks(
-                matched_playlist.item_id, [destination.instance_id]
-            )
-
-            # the destination provider's own track ids, kept as-is: a provider item_id
-            # may itself contain slashes (a filesystem provider's are relative paths),
-            # so they must never be round-tripped through a uri and split back out
-            matched_item_ids: list[str] = []
-            async for item in self.mass.music.playlists.tracks(matched_playlist.item_id, "builtin"):
-                for mapping in item.provider_mappings:
-                    if mapping.provider_instance == destination.instance_id:
-                        matched_item_ids.append(mapping.item_id)
-                        break
-
-            if not matched_item_ids:
-                msg = (
-                    f"No tracks in '{playlist.name}' could be matched against "
-                    f"{destination.name}; nothing was migrated"
-                )
-                raise MusicAssistantError(msg)
-
-            # create_playlist is the same safe, tested path the frontend already
-            # uses for manual playlist creation (music/playlists/create_playlist)
-            new_playlist = await self.mass.music.playlists.create_playlist(
-                destination_name, [MediaType.TRACK], destination.instance_id
-            )
-            new_prov_mapping = next(
-                (m for m in new_playlist.provider_mappings if m.provider_instance == destination.instance_id),
-                None,
-            )
-            if new_prov_mapping is None:
-                msg = f"{destination.name} did not report a playlist id for the new playlist"
-                raise MusicAssistantError(msg)
-
-            # call the provider directly and await it, rather than the queued
-            # add_playlist_tracks background task, so a real per-item failure here
-            # surfaces to this task's own outcome instead of being silently
-            # swallowed by a separately-tracked task - the false-success bug this
-            # plugin exists to avoid.
-            try:
-                await destination.add_playlist_tracks(new_prov_mapping.item_id, matched_item_ids)
-            except MusicAssistantError as err:
-                msg = f"{destination.name} rejected the migrated tracks: {err}"
-                raise MusicAssistantError(msg) from err
-        finally:
-            # matched_playlist is a throwaway builtin copy that exists only to run
-            # the matching pipeline; without this it leaks an orphaned .m3u file
-            # in the builtin provider's playlists directory on every call. Runs
-            # whether the migration above succeeded or raised. A cleanup failure
-            # here is logged, not raised, so it never converts a successful
-            # migration into a failure and never masks a real migration error.
-            try:
-                await builtin.library_remove(matched_playlist.item_id, MediaType.PLAYLIST)
-            except Exception as err:  # noqa: BLE001
-                self.logger.warning(
-                    "Failed to remove throwaway playlist %s: %s", matched_playlist.item_id, err
-                )
+            policy = PlaylistMatchPolicy(match_policy)
+        except ValueError:
+            msg = f"{match_policy} is not a playlist match policy"
+            raise InvalidDataError(msg) from None
+        return await self.mass.music.playlists.migrate_playlist(
+            db_playlist_id, destination_provider, name=name, match_policy=policy
+        )
 
     async def archive_playlists(self, source_provider: str | None = None) -> BackgroundTask:
         """
@@ -406,17 +195,26 @@ class PlaylistBridgeProvider(PluginProvider):
         archived copy breaks that link and the next run archives it again
         under the new name.
 
+        The run acts as the user that asked for it: it copies the playlists
+        that user may see, and the copies belong to that user.
+
         Matching against other providers is deliberately left off
         (``import_playlist(..., library_matching=False)``): with hundreds of
         playlists this would otherwise trigger tens of thousands of provider
         searches for no benefit, since the goal here is a local copy of the
-        playlist, not a cross-provider match. Use ``migrate_playlist`` when a
-        matched copy on a specific destination provider is actually wanted.
+        playlist, not a cross-provider match. Use the server's
+        ``music/playlists/migrate_playlist`` when a matched copy on a specific
+        destination provider is actually wanted.
         """
+        if (user := get_current_user()) is None:
+            raise InsufficientPermissions("Archiving playlists requires a user")
+        user_id = user.user_id
         return self.mass.tasks.run_background_task(
             name=f"Archive playlists ({source_provider or 'all providers'})",
-            handler=lambda: self._archive_playlists(source_provider),
-            task_id=f"playlist_bridge_archive_{source_provider or 'all'}",
+            handler=lambda: self._archive_playlists(source_provider, user_id),
+            # per user: an active task with this id is handed to whoever asks for it again
+            task_id=f"playlist_bridge_archive_{user_id}_{source_provider or 'all'}",
+            user_id=user_id,
             translation_key="playlist_bridge_archive",
             translation_owner=self.translation_owner,
             translation_args=[source_provider or "all providers"],
@@ -427,16 +225,30 @@ class PlaylistBridgeProvider(PluginProvider):
             allow_retry=True,
         )
 
-    async def _archive_playlists(self, source_provider: str | None) -> None:
+    async def _archive_playlists(self, source_provider: str | None, user_id: str) -> None:
         """Copy eligible library playlists into the builtin provider, one at a time."""
+        # a task runs without a user, which the server takes for a trusted internal
+        # caller that sees everything; the account may also have changed while it waited
+        user = await self.mass.webserver.auth.get_user(user_id)
+        if user is None or not has_scope(user, Scope.LIBRARY_WRITE):
+            raise InsufficientPermissions("The user that queued this archive may no longer do so")
+        set_current_user(user)
         # a single enumeration serves both the existing-names check and the
-        # progress total, so a large library is only scanned once
-        playlists = [item async for item in self.mass.music.playlists.iter_library_items()]
+        # progress total, so a large library is only scanned once. library_items,
+        # because iter_library_items does not leave out what the user may not see
+        playlists: list[Playlist] = []
+        while page := await self.mass.music.playlists.library_items(
+            limit=500, offset=len(playlists), summary=False
+        ):
+            playlists.extend(page)
         total = len(playlists)
+        # another member's copy is of that member's playlist, which may only share the name;
+        # one without access belongs to the whole home, as every copy before 2.11 does
         existing_builtin_names = {
             item.name
             for item in playlists
             if any(mapping.provider_domain == "builtin" for mapping in item.provider_mappings)
+            and (item.access is None or item.access.owner == user_id)
         }
 
         archived = 0

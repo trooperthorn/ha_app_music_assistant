@@ -13,6 +13,7 @@ SPEC = importlib.util.spec_from_file_location(
 spotify = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(spotify)
 PLAYLIST = "abcdefghijklmnopqrstuv"
+TRACK = {"item": {"id": "one", "type": "track"}}
 
 
 class MediaNotFoundError(Exception):
@@ -39,8 +40,11 @@ class Provider:
     async def _set_playlist_requires_global_token(self, playlist_id):
         self.global_required = True
 
-    async def _get_auth_info(self, *, use_global_session):
-        return {"access_token": self.token, "global": use_global_session}
+    async def login(self):
+        return {"access_token": self.token, "global": True}
+
+    async def login_dev(self):
+        return {"access_token": self.token, "global": False}
 
     async def _get_data(self, endpoint, **kwargs):
         assert kwargs["auth_info"]["global"] == kwargs["use_global_session"]
@@ -87,7 +91,7 @@ def test_capture_preserves_all_ordered_raw_occurrences_and_progress():
 
 @pytest.mark.parametrize("fault", ["gap", "total", "snapshot"])
 def test_rejects_incomplete_or_mixed_version(fault):
-    provider = Provider([None] * 51)
+    provider = Provider([TRACK] * 51)
     original = provider._get_data
 
     async def broken(endpoint, **kwargs):
@@ -108,7 +112,7 @@ def test_rejects_incomplete_or_mixed_version(fault):
 
 @pytest.mark.parametrize("fault", ["account", "session", "token-account"])
 def test_rejects_account_or_session_drift(fault):
-    provider = Provider([None] * 51)
+    provider = Provider([TRACK] * 51)
 
     def mutate(instance, endpoint, kwargs):
         if endpoint.endswith("/items") and kwargs["offset"] == 0:
@@ -136,6 +140,52 @@ def test_item_access_fallback_restarts_entire_capture_in_global_session():
     assert [row["source_payload"] for row in result["occurrences"]] == provider.rows
     assert provider.global_required
     assert provider.metadata_reads == 3  # dev before; global before and after
+
+
+@pytest.mark.parametrize("withheld", [{}, {"item": None}, None])
+def test_entries_without_their_tracks_restart_the_capture_in_global_session(withheld):
+    """Spotify lists the entries of a playlist the user does not own, but leaves the tracks out."""
+    provider = Provider([{"item": {"id": str(n), "type": "track"}} for n in range(60)])
+    original = provider._get_data
+
+    async def developer_view(endpoint, **kwargs):
+        result = await original(endpoint, **kwargs)
+        if endpoint.endswith("/items") and not kwargs["use_global_session"]:
+            result["items"] = [withheld] * len(result["items"])
+        return result
+
+    provider._get_data = developer_view
+    result = asyncio.run(spotify.capture_playlist(provider, PLAYLIST))
+    assert {row["state"] for row in result["occurrences"]} == {"track"}
+    assert len(result["occurrences"]) == 60
+    assert provider.global_required
+
+
+def test_metadata_without_items_is_read_again_in_global_session():
+    provider = Provider()
+    original = provider._get_data
+
+    async def developer_view(endpoint, **kwargs):
+        result = await original(endpoint, **kwargs)
+        if endpoint == f"playlists/{PLAYLIST}" and not kwargs["use_global_session"]:
+            del result["tracks"]
+        return result
+
+    provider._get_data = developer_view
+    assert asyncio.run(spotify.preview_playlist(provider, PLAYLIST))["total"] == 1
+    assert not provider.global_required  # a preview still writes nothing
+    assert len(asyncio.run(spotify.capture_playlist(provider, PLAYLIST))["occurrences"]) == 1
+    assert provider.global_required
+
+
+def test_a_playlist_of_only_empty_entries_is_stored_once_the_global_session_confirms_it():
+    result = asyncio.run(spotify.capture_playlist(Provider([None, {"item": None}]), PLAYLIST))
+    assert [row["state"] for row in result["occurrences"]] == ["null", "null"]
+    # nor is it a reason to retry when the global session is the only one there is
+    provider = Provider([None])
+    provider.global_required = True
+    assert len(asyncio.run(spotify.capture_playlist(provider, PLAYLIST))["occurrences"]) == 1
+    assert provider.metadata_reads == 2
 
 
 def test_preview_fallback_does_not_write_provider_playlist_cache():
@@ -206,14 +256,56 @@ def test_rejects_noninteger_pagination_values(field, value):
 def test_session_change_inside_authentication_rejects_before_request():
     provider = Provider()
 
-    async def changing_auth(**kwargs):
+    async def changing_auth():
         provider.dev_session_active = False
         return {"access_token": "fake-session-value"}
 
-    provider._get_auth_info = changing_auth
+    provider.login_dev = changing_auth
     with pytest.raises(spotify.SpotifyCaptureError, match="during authentication"):
         asyncio.run(spotify.preview_playlist(provider, PLAYLIST))
     assert provider.calls == []
+
+
+def test_failed_developer_login_never_falls_back_to_the_global_session():
+    provider = Provider()
+
+    async def failing_login():
+        provider.dev_session_active = False
+        raise RuntimeError("LoginFailed")
+
+    provider.login_dev = failing_login
+    with pytest.raises(spotify.SpotifyCaptureError, match="during authentication") as error:
+        asyncio.run(spotify.preview_playlist(provider, PLAYLIST))
+    assert error.value.reason == "session_changed"
+    assert provider.calls == []
+
+
+def test_global_only_provider_authenticates_with_the_global_login():
+    provider = Provider()
+    provider.dev_session_active = False
+    seen = []
+    original = provider._get_data
+
+    async def recording(endpoint, **kwargs):
+        seen.append(kwargs["auth_info"]["global"])
+        kwargs["use_global_session"] = True  # the fake's own consistency check
+        return await original(endpoint, **kwargs)
+
+    provider._get_data = recording
+    asyncio.run(spotify.preview_playlist(provider, PLAYLIST))
+    assert seen and all(seen)
+
+
+def test_the_pinned_server_still_offers_the_hooks_and_honours_a_pinned_token():
+    root = Path(__file__).resolve().parent / "fixtures"
+    provider_source = (root / "spotify_provider_2_11_1.py").read_text(encoding="utf-8")
+    session_source = (root / "spotify_session_2_11_1.py").read_text(encoding="utf-8")
+    for hook in ("login", "login_dev", "_get_data", "_playlist_requires_global_token", "_set_playlist_requires_global_token"):
+        assert f"    async def {hook}(" in provider_source
+    assert "async def _get_auth_info(" not in provider_source
+    # the session uses its own token only when none is passed in
+    assert "        if not auth_info:\n            auth_info = await self._get_auth()\n" in session_source
+    assert 'raise MediaNotFoundError(f"{endpoint} not found")' in session_source
 
 
 def test_empty_playlist_is_a_complete_capture_without_item_requests():
@@ -225,7 +317,7 @@ def test_empty_playlist_is_a_complete_capture_without_item_requests():
 
 
 def test_provider_token_refresh_for_same_account_keeps_capture_consistent():
-    provider = Provider([None] * 51)
+    provider = Provider([TRACK] * 51)
 
     def refresh(instance, endpoint, kwargs):
         if endpoint.endswith("/items") and kwargs["offset"] == 0:

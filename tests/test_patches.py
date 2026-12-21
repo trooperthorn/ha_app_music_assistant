@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import enum
 import os
 import re
 import sys
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -25,14 +27,13 @@ import playlist_bridge as bridge  # noqa: E402
 import sendspin_availability as availability  # noqa: E402
 import sendspin_cast_delay as cast_delay  # noqa: E402
 import sendspin_cast_status as cast_status  # noqa: E402
-import sendspin_controller_switch as switch  # noqa: E402
 import sendspin_discovery_status as discovery  # noqa: E402
 import sendspin_non_audio_clients as non_audio  # noqa: E402
 import sendspin_opus_bitrate as opus  # noqa: E402
 import sendspin_source_status as source_status  # noqa: E402
 import sendspin_timing_status as timing  # noqa: E402
 
-# streams_audio_2_10_15.py and sendspin_player_2_10_15.py are verbatim pinned
+# streams_audio_2_11_1.py and sendspin_player_2_11_1.py are verbatim pinned
 # copies of upstream, which deliberately uses PEP 758
 # parenthesis-free multi-exception syntax (`except A, B:`, server PR #4254).
 # That syntax is only valid on Python 3.14+ (the server's own requires-python
@@ -44,19 +45,22 @@ requires_py314 = pytest.mark.skipif(
 )
 
 # the modules exactly as the pinned server release ships them
-UPSTREAM = ROOT / "tests" / "fixtures" / "hass_player_2_10_15.py"
-QUEUE_LOADER = ROOT / "tests" / "fixtures" / "queue_loader_2_10_15.py"
-STREAMS_AUDIO = ROOT / "tests" / "fixtures" / "streams_audio_2_10_15.py"
-# aiosendspin as server 2.10.15 pins it (aiosendspin[server]==11.0.0)
-AIOSENDSPIN_CODECS = ROOT / "tests" / "fixtures" / "aiosendspin_codecs_11_0_0.py"
-AIOSENDSPIN_PLAYER_V1 = ROOT / "tests" / "fixtures" / "aiosendspin_player_v1_11_0_0.py"
-AIOSENDSPIN_TYPES = ROOT / "tests" / "fixtures" / "aiosendspin_types_11_0_0.py"
-AIOSENDSPIN_PLAYER_MODEL = ROOT / "tests" / "fixtures" / "aiosendspin_player_model_11_0_0.py"
-AIOSENDSPIN_CLIENT = ROOT / "tests" / "fixtures" / "aiosendspin_client_11_0_0.py"
-SENDSPIN_PLAYER = ROOT / "tests" / "fixtures" / "sendspin_player_2_10_15.py"
-CHROMECAST_SENDSPIN_BRIDGE = ROOT / "tests" / "fixtures" / "chromecast_sendspin_bridge_2_10_15.py"
-SENDSPIN_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_provider_2_10_15.py"
-SENDSPIN_SOURCE_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_source_provider_2_10_15.py"
+UPSTREAM = ROOT / "tests" / "fixtures" / "hass_player_2_11_1.py"
+QUEUE_LOADER = ROOT / "tests" / "fixtures" / "queue_loader_2_11_1.py"
+STREAMS_AUDIO = ROOT / "tests" / "fixtures" / "streams_audio_2_11_1.py"
+# aiosendspin as server 2.11.1 pins it (aiosendspin[server]==14.0.0)
+AIOSENDSPIN_CODECS = ROOT / "tests" / "fixtures" / "aiosendspin_codecs_14_0_0.py"
+AIOSENDSPIN_PLAYER_V1 = ROOT / "tests" / "fixtures" / "aiosendspin_player_v1_14_0_0.py"
+AIOSENDSPIN_TYPES = ROOT / "tests" / "fixtures" / "aiosendspin_types_14_0_0.py"
+AIOSENDSPIN_PLAYER_MODEL = ROOT / "tests" / "fixtures" / "aiosendspin_player_model_14_0_0.py"
+AIOSENDSPIN_CLIENT = ROOT / "tests" / "fixtures" / "aiosendspin_client_14_0_0.py"
+SENDSPIN_PLAYER = ROOT / "tests" / "fixtures" / "sendspin_player_2_11_1.py"
+PLAYER_MODEL = ROOT / "tests" / "fixtures" / "models_player_2_11_1.py"
+QUEUE_HELPERS = ROOT / "tests" / "fixtures" / "player_queues_helpers_2_11_1.py"
+BUILTIN_PROVIDER = ROOT / "tests" / "fixtures" / "builtin_provider_2_11_1.py"
+CHROMECAST_SENDSPIN_BRIDGE = ROOT / "tests" / "fixtures" / "chromecast_sendspin_bridge_2_11_1.py"
+SENDSPIN_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_provider_2_11_1.py"
+SENDSPIN_SOURCE_PROVIDER = ROOT / "tests" / "fixtures" / "sendspin_sources_2_11_1.py"
 
 
 @requires_py314
@@ -201,17 +205,22 @@ def test_sendspin_source_status_and_guarded_stop() -> None:
     assert "self._status_unsubscribe()" in patched
     assert "sendspin_source_status.py" in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match="Sendspin source status anchor found 0 times"):
-        source_status.apply("class SendspinSourceProvider: pass")
+        source_status.apply("class SendspinSources: pass")
+    # registered when the provider starts following its clients, released when it stops
+    start = patched.split("    def start(self) -> None:", 1)[1].split("    async def stop(self) -> None:", 1)[0]
+    assert '"sendspin_source/status"' in start
+    assert '"sendspin_source/stop"' in start
+    assert "required_scope=Scope.PLAYERS_CONTROL" in start
+    assert "self._stop_unsubscribe()" in patched
 
     tree = ast.parse(patched)
-    provider = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SendspinSourceProvider")
+    provider = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SendspinSources")
     method = next(node for node in provider.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "source_status")
     method_source = "\n".join(f"    {line}" for line in ast.unparse(method).splitlines())
     runtime = {
         "cast": cast,
         "time": time,
-        "CONF_TARGET_LATENCY": "latency",
-        "DEFAULT_TARGET_LATENCY_MS": 100,
+        "TARGET_LATENCY_MS": 500,
         "create_uri": lambda media_type, instance, item: f"{instance}://{media_type}/{item}",
         "MediaType": type("MediaType", (), {"AUDIO_SOURCE": "audio_source"}),
         "PlayerCommandFailed": RuntimeError,
@@ -235,16 +244,20 @@ def test_sendspin_source_status_and_guarded_stop() -> None:
     state = type("State", (), {"session": session, "signal": type("Signal", (), {"value": "present"})()})()
     instance = runtime["Provider"]()
     instance._clients = {"source-a": state}
-    instance._sendspin_provider = type("Sendspin", (), {"server_api": type("Server", (), {"connected_clients": [client]})()})()
+    instance.provider = type(
+        "Sendspin", (),
+        {"instance_id": "sendspin--1", "server_api": type("Server", (), {"connected_clients": [client]})()},
+    )()
     instance._get_source_role = lambda _: object()
-    instance.instance_id = "sendspin_source--1"
-    instance.config = type("Config", (), {"get_value": lambda self, _: 80})()
+    instance._unloading = False
     result = asyncio.run(instance.source_status())
     assert result["api_version"] == 1
-    assert result["target_latency_ms"] == 80
+    # the module's fixed target at 2.11.1; the fixture must still define it
+    assert result["target_latency_ms"] == 500
+    assert "\nTARGET_LATENCY_MS = 500\n" in original
     assert result["sources"][0]["signal"] == "present"
     assert result["sources"][0]["selected_player_id"] == "living-room"
-    assert result["sources"][0]["source_uri"] == "sendspin_source--1://audio_source/source-a"
+    assert result["sources"][0]["source_uri"] == "sendspin--1://audio_source/source-a"
     assert result["sources"][0]["playback_session_id"] == "session-1"
     assert result["sources"][0]["receiving_pcm"] is True
     assert 0 <= result["sources"][0]["last_pcm_age_ms"] < 1000
@@ -267,7 +280,7 @@ def test_sendspin_source_status_and_guarded_stop() -> None:
 
     stopper = runtime["StopProvider"]()
     stopper._clients = instance._clients
-    stopper.instance_id = instance.instance_id
+    stopper.provider = instance.provider
     stopper.mass = type("Mass", (), {
         "player_queues": type("Queues", (), {"_check_player_permission": lambda self, player: checks.append(player)})(),
         "players": type("Players", (), {"deselect_source": staticmethod(deselect_source)})(),
@@ -278,7 +291,7 @@ def test_sendspin_source_status_and_guarded_stop() -> None:
     asyncio.run(stopper.stop_source("source-a", "session-1"))
     assert checks == ["living-room"]
     assert stops == [("living-room", {
-        "provider_instance_id": "sendspin_source--1",
+        "provider_instance_id": "sendspin--1",
         "source_id": "source-a",
         "playback_session_id": "session-1",
     })]
@@ -301,29 +314,51 @@ def test_sendspin_non_audio_roles_never_create_audio_player() -> None:
     class Audio:
         def __init__(self, *_: object, **__: object) -> None:
             self.static_delay_default_ms = None
+            self.session_only = False
+            self.device_info = None
 
     class Display:
         is_web_player = False
+        session_only = True
+        device_info = None
 
         def __init__(self, *_: object, **__: object) -> None:
             self._attr_supported_features = {"set_members"}
 
     class Source:
+        session_only = True
+        device_info = None
+
         def __init__(self, *_: object, **__: object) -> None:
             pass
 
-    kinds = type("Kinds", (), {"DISPLAY": "display", "VISUALIZER": "visualizer"})
+    kinds = type(
+        "Kinds", (),
+        {"DISPLAY": "display", "VISUALIZER": "visualizer", "LIGHT": "light", "CONTROLLER": "controller"},
+    )
     runtime = {
         "SendspinPlayer": Audio,
         "SendspinVisualizerPlayer": Display,
         "SendspinSourcePlayer": Source,
+        "SendspinMultiChannelPlayer": Audio,
+        "SendspinBasePlayer": object,
+        "MULTI_CHANNEL_ID_PREFIX": "multichannel_",
+        "CONF_UNDERLYING_PLAYER_ID": "underlying_player_id",
         "PlayerType": kinds,
+        "ProtocolRole": type("ProtocolRole", (), {"NATIVE": "native"}),
         "role_family": lambda role: role.split("@", 1)[0],
     }
     exec("from __future__ import annotations\nclass Provider:\n" + method_source, runtime)  # noqa: S102
     instance = runtime["Provider"]()
-    for attr in ("_bridge_identifiers", "_bridge_player_types", "_bridge_underlying_players", "_bridge_static_delay_defaults"):
+    bridge_maps = sorted(
+        {node.attr for node in ast.walk(method) if isinstance(node, ast.Attribute) and node.attr.startswith("_bridge_")}
+    )
+    assert bridge_maps, "the pinned _create_player no longer reads its bridge maps"
+    for attr in bridge_maps:
         setattr(instance, attr, {})
+    instance._device_role = lambda player: "audio"
+    stored = type("Config", (), {"get_protocol_value": lambda self, *_: None})()
+    instance.mass = type("Mass", (), {"config": stored})()
 
     def create(*roles: str, product_name: str | None = None) -> object:
         device_info = type("DeviceInfo", (), {"product_name": product_name})() if product_name else None
@@ -333,13 +368,25 @@ def test_sendspin_non_audio_roles_never_create_audio_player() -> None:
 
     assert isinstance(create("player@v1"), Audio)
     assert isinstance(create("source@v1"), Source)
-    for role in ("metadata@v1", "artwork@v1", "color@v1", "visualizer@v1", "controller@v1"):
+    # the server's own classification at 2.11.1, which the patch must leave alone
+    for role, kind in (
+        ("metadata@v1", "display"), ("artwork@v1", "display"), ("color@v1", "light"),
+        ("visualizer@v1", "visualizer"), ("controller@v1", "controller"),
+    ):
         result = create(role)
         assert isinstance(result, Display), role
-        assert result._attr_type in {"display", "visualizer"}
-        if role == "controller@v1":
-            assert result._attr_supported_features == set()
+        assert result._attr_type == kind
+        assert result._attr_supported_features == {"set_members"}
         assert result.is_web_player is False
+    # the patch: a role family the server does not know, and no roles at all
+    for roles in (("telemetry@v1",), ()):
+        unknown = create(*roles)
+        assert isinstance(unknown, Display), roles
+        assert unknown._attr_type == "display"
+        assert unknown._attr_supported_features == set()
+    artwork_display = create("artwork@v1", product_name="Music Assistant Display")
+    assert artwork_display.is_web_player is True
+    assert artwork_display._attr_private is True
     browser_display = create("metadata@v1", product_name="Music Assistant Display")
     assert isinstance(browser_display, Display)
     assert browser_display.is_web_player is True
@@ -355,6 +402,8 @@ def test_sendspin_discovery_status_is_read_only_and_admin_scoped() -> None:
     assert '"sendspin/display_capabilities"' in patched
     assert "required_scope=Scope.CONFIG_PROVIDERS_READ" in patched
     assert "required_scope=Scope.PLAYERS_CONTROL" in patched
+    # 2.11.1 dropped the SENDSPIN_SERVER_PORT constant; a leftover reference would only fail when called
+    assert "SENDSPIN_SERVER_PORT" not in patched
     with pytest.raises(SystemExit, match="Sendspin discovery anchor found 0 times"):
         discovery.apply("class SendspinProvider: pass")
 
@@ -383,7 +432,6 @@ def test_sendspin_discovery_status_is_read_only_and_admin_scoped() -> None:
     runtime = {
         "_manual_client_url": manual_url,
         "urlsplit": __import__("urllib.parse", fromlist=["urlsplit"]).urlsplit,
-        "SENDSPIN_SERVER_PORT": 8927,
         "CONF_ALLOW_LEGACY_CLIENTS": "allow_legacy_clients",
     }
     exec("from __future__ import annotations\nclass Provider:\n" + method_source, runtime)  # noqa: S102
@@ -391,6 +439,7 @@ def test_sendspin_discovery_status_is_read_only_and_admin_scoped() -> None:
     instance._manual_ip_config = (
         "192.168.1.10", "bad", "ws://user:pass@192.168.1.11:8927/secret?token=abc",
     )
+    instance.server_port = 8927
     instance.server_api = type(
         "Server",
         (),
@@ -467,7 +516,9 @@ def test_sendspin_timing_reports_are_observed_not_inferred_from_config() -> None
     instance = namespace["Player"]()
     instance.extra_attributes = {}
     instance.logger = type("Logger", (), {"debug": lambda self, *_: None})()
-    instance.config = type("Config", (), {"get_value": lambda self, *_: 260})()
+    instance.config = type(
+        "Config", (), {"values": {"sendspin_static_delay": 260}, "get_value": lambda self, *_: 260}
+    )()
     instance.static_delay_default_ms = 0
     changes: list[str] = []
     instance.update_state = lambda: changes.append("event")
@@ -482,27 +533,89 @@ def test_sendspin_timing_reports_are_observed_not_inferred_from_config() -> None
 
 
 @requires_py314
-def test_sendspin_switch_is_advertised_with_pinned_server_handler() -> None:
-    original = SENDSPIN_PLAYER.read_text(encoding="utf-8")
-    patched = switch.apply(timing.apply(cast_delay.apply(opus.apply(original, opus.EDITS[opus.PROVIDER]))))
-    assert switch.apply(patched) == patched
-    assert "sendspin_controller_switch.py" in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
-    with pytest.raises(SystemExit, match="Sendspin switch anchor found 0 times"):
-        switch.apply("SUPPORTED_GROUP_COMMANDS = []")
+def test_sendspin_timing_reported_before_the_protocol_is_attached_is_kept() -> None:
+    import asyncio
+    from types import SimpleNamespace
 
-    tree = ast.parse(patched)
-    commands = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == "SUPPORTED_GROUP_COMMANDS" for target in node.targets)
+    patched = timing.apply(cast_delay.apply(opus.apply(SENDSPIN_PLAYER.read_text(encoding="utf-8"), opus.EDITS[opus.PROVIDER])))
+    player = next(node for node in ast.parse(patched).body if isinstance(node, ast.ClassDef) and node.name == "SendspinPlayer")
+    method = next(node for node in player.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "on_attach")
+    source = "\n".join(f"    {line}" for line in ast.unparse(method).splitlines())
+    namespace = {
+        "time": __import__("time"),
+        "PlayerPersistentState": lambda: SimpleNamespace(output_delay_ms=0, required_lead_time_ms=250, min_buffer_ms=1000),
+    }
+    exec("from __future__ import annotations\nclass Base:\n    async def on_attach(self, player): pass\n", namespace)  # noqa: S102
+    exec("from __future__ import annotations\nclass Protocol(Base):\n" + source, namespace)  # noqa: S102
+    protocol = namespace["Protocol"]()
+    protocol.extra_attributes = {}
+    protocol.stop_taking_volume_reports = lambda: None
+    protocol.control_features_pinned = True
+    protocol._player_role = SimpleNamespace(
+        get_player_volume=lambda: None, get_player_muted=lambda: None, state_supported_commands=[],
+        output_delay_ms=180, required_lead_time_ms=250, min_buffer_ms=400,
     )
-    names = [ast.unparse(item) for item in commands.value.elts]
-    assert names[-1] == "MediaCommand.SWITCH"
-    assert names.count("MediaCommand.SWITCH") == 1
+    asyncio.run(protocol.on_attach(None))
+    reported_at = protocol.extra_attributes.pop("sendspin_timing_reported_at")
+    # the lead time equals the role's default, so nothing says that it was reported
+    assert protocol.extra_attributes == {"sendspin_output_delay_ms": 180, "sendspin_min_buffer_ms": 400}
+    assert reported_at > 0
 
-    controller = ROOT / "tests" / "fixtures" / "aiosendspin_controller_v1_11_0_0.py"
-    assert "handle_switch_command()" in controller.read_text(encoding="utf-8")
+
+def test_player_publishes_the_timing_of_a_bridge_on_another_protocol() -> None:
+    """A player only publishes its device protocol's attributes; the Cast bridge is not that protocol."""
+    from types import SimpleNamespace
+
+    patched = timing.apply(PLAYER_MODEL.read_text(encoding="utf-8"), timing.PLAYER_MODEL)
+    assert timing.apply(patched, timing.PLAYER_MODEL) == patched
+    with pytest.raises(SystemExit, match="Sendspin timing anchor found 0 times"):
+        timing.apply("class Player: pass", timing.PLAYER_MODEL)
+    player = next(node for node in ast.parse(patched).body if isinstance(node, ast.ClassDef) and node.name == "Player")
+    method = next(node for node in player.body if isinstance(node, ast.FunctionDef) and node.name == "_extra_attributes")
+    source = "\n".join(f"    {line}" for line in ast.unparse(method).splitlines())
+    namespace: dict = {}
+    exec("from __future__ import annotations\nclass Player:\n" + source, namespace)  # noqa: S102
+    cast = SimpleNamespace(extra_attributes={"sendspin_cast_state": "playing"})
+    bridge = SimpleNamespace(extra_attributes={"sendspin_output_delay_ms": 260, "private": "x"})
+    instance = namespace["Player"]()
+    instance.device_protocol = cast
+    instance._protocols = {"cast": cast, "bridge": bridge}
+    assert instance._extra_attributes == {"sendspin_cast_state": "playing", "sendspin_output_delay_ms": 260}
+    # the timing goes with the bridge, and nothing was written to the device protocol
+    del instance._protocols["bridge"]
+    assert instance._extra_attributes == {"sendspin_cast_state": "playing"}
+    instance.device_protocol = None
+    assert instance._extra_attributes == {}
+
+
+@requires_py314
+def test_timing_main_patches_both_files_once(tmp_path: Path) -> None:
+    player = tmp_path / "player.py"
+    model = tmp_path / "model.py"
+    player.write_bytes(SENDSPIN_PLAYER.read_bytes())
+    model.write_bytes(PLAYER_MODEL.read_bytes())
+    assert timing.main(["x", str(player), str(model)]) == 0
+    first = (player.read_bytes(), model.read_bytes())
+    assert all(timing.MARKER.encode() in text for text in first)
+    assert timing.main(["x", str(player), str(model)]) == 0
+    assert (player.read_bytes(), model.read_bytes()) == first
+    with pytest.raises(SystemExit, match="expected no paths or 2"):
+        timing.main(["x", str(player)])
+
+
+def test_sendspin_switch_is_advertised_by_the_pinned_aiosendspin() -> None:
+    """The retired sendspin_controller_switch patch must stay unnecessary.
+
+    aiosendspin's controller group role advertises `switch` itself from 14.0.0
+    (as pinned by server 2.11.1), so the patch that added it to the server's
+    own command list was removed. If a later release drops it here, bring the
+    patch back instead of losing the command silently.
+    """
+    group_role = ROOT / "tests" / "fixtures" / "aiosendspin_controller_group_14_0_0.py"
+    source = group_role.read_text(encoding="utf-8")
+    method = source.split("def _get_supported_commands(", 1)[1].split("\n    def ", 1)[0]
+    assert "MediaCommand.SWITCH" in method
+    assert "sendspin_controller_switch" not in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
 
 
 @requires_py314
@@ -542,7 +655,8 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     methods = [
         node
         for node in bridge.body
-        if isinstance(node, ast.FunctionDef) and node.name in {"_publish_cast_receiver_status", "_on_stream_start", "_start_launch"}
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {"_publish_cast_receiver_status", "_clear_cast_receiver_status", "_on_stream_start", "_start_launch"}
     ]
     method_source = "\n".join("\n".join(f"    {line}" for line in ast.unparse(method).splitlines()) for method in methods)
 
@@ -551,25 +665,30 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
 
     runtime = {"PlayerCommandFailed": PlayerCommandFailed}
     exec("from __future__ import annotations\nclass Bridge:\n" + method_source, runtime)  # noqa: S102
-    player = type("Player", (), {"extra_attributes": {}, "update_state": lambda self: seen.append("event")})()
+    def protocol():
+        return type("Protocol", (), {"extra_attributes": {}, "update_state": lambda self: seen.append("event")})()
+
+    # before the Cast protocol is attached to a player, the state is kept on the Cast protocol
+    cast_protocol = protocol()
+    cast_protocol.player = None
     bridge_instance = runtime["Bridge"]()
-    bridge_instance._bridge_client_id = "cast-id"
-    bridge_instance.mass = type(
-        "Mass",
-        (),
-        {
-            "players": type(
-                "Players",
-                (),
-                {
-                    "get_player": lambda self, _: player,
-                },
-            )()
-        },
-    )()
+    bridge_instance.cast_player = cast_protocol
+    bridge_instance._cast_status_protocol = None
+    bridge_instance._cast_status_stopped = False
+    bridge_instance._publish_cast_receiver_status("connecting")
+    assert cast_protocol.extra_attributes == {"sendspin_cast_state": "connecting"}
+    # once attached it goes to the player's device protocol, the only one whose
+    # extra attributes server 2.11 serves, even when that is not the Cast protocol
+    player = protocol()
+    cast_protocol.player = type("Owner", (), {"device_protocol": player})()
+    seen.clear()
     bridge_instance._publish_cast_receiver_status("connecting")
     bridge_instance._publish_cast_receiver_status("connecting")
+    # one event for the protocol that lost the state, one for the protocol that got it
+    assert seen == ["event", "event"]
+    assert cast_protocol.extra_attributes == {}
     bridge_instance._publish_cast_receiver_status("error", "launch_timeout")
+    assert player.extra_attributes["sendspin_cast_failure"] == "launch_timeout"
     bridge_instance._publish_cast_receiver_status("error", "private receiver diagnostic")
     assert player.extra_attributes == {
         "sendspin_cast_state": "error",
@@ -580,7 +699,10 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     bridge_instance._publish_cast_receiver_status("error", "device_unavailable")
     assert player.extra_attributes["sendspin_cast_failure"] == "device_unavailable"
     assert 'self._resolve_cast_app_ready(PlayerCommandFailed(f"{self.cast_player.display_name} is unavailable."))' in patched
-    assert 'PlayerCommandFailed(f"Timed out launching Sendspin on {self.cast_player.display_name}.")' in patched
+    # 2.11 resolves the waiting command on a launch timeout itself; the patch only adds the state
+    timeout_branch = patched.split("        except TimeoutError:\n", 1)[1].split("        except Exception as err:", 1)[0]
+    assert timeout_branch.count('self._publish_cast_receiver_status("error", "launch_timeout")') == 1
+    assert timeout_branch.count("self._resolve_cast_app_ready(") == 1
     assert 'self._resolve_cast_app_ready(PlayerCommandFailed(f"Failed to launch Sendspin on {self.cast_player.display_name}."))' in patched
     # the launch exception path and the receiver-refused path both publish launch_failed
     assert patched.count('self._publish_cast_receiver_status("error", "launch_failed")') == 2
@@ -595,7 +717,9 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
 
     failed: list[BaseException] = []
     bridge_instance.logger = BridgeLogger()
-    bridge_instance.cast_player = type("CastPlayer", (), {"available": False, "display_name": "Kitchen TV"})()
+    bridge_instance.cast_player = type(
+        "CastPlayer", (), {"available": False, "display_name": "Kitchen TV", "player": cast_protocol.player}
+    )()
     bridge_instance.ensure_cast_app_ready = lambda: None
     bridge_instance._resolve_cast_app_ready = failed.append
     bridge_instance._cast_app_connected = False
@@ -606,14 +730,120 @@ def test_cast_receiver_states_reach_player_without_log_text() -> None:
     assert player.extra_attributes["sendspin_cast_failure"] == "device_unavailable"
 
 
+def _cast_bridge(reply: str = "start", refusal: str | None = None):
+    """The whole patched bridge class on a Cast protocol that answers a launch as given."""
+    import contextlib
+    import logging
+    import typing
+    tree = ast.parse(cast_status.apply(CHROMECAST_SENDSPIN_BRIDGE.read_text(encoding="utf-8")))
+    source = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SendspinChromecastBridge")
+    namespace = {
+        "asyncio": asyncio, "suppress": contextlib.suppress, "cast": typing.cast, "logging": logging,
+        "PlayerCommandFailed": type("PlayerCommandFailed", (Exception,), {}),
+        "LAUNCH_CANCELLED": "CANCELLED", "APP_LAUNCH_TIMEOUT": 0.01, "SENDSPIN_CAST_APP_ID": "app",
+        "CONF_SENDSPIN_UNSUPPORTED": "sendspin_unsupported", "holds_bridge_client": lambda *_args: False,
+        "_identify_message": dict,
+    }
+    exec("from __future__ import annotations\n" + ast.unparse(source), namespace)  # noqa: S102
+
+    updates: list[dict] = []
+    stored: dict[str, object] = {}
+    tasks: list[asyncio.Task] = []
+
+    def create_task(coro):
+        tasks.append(asyncio.get_running_loop().create_task(coro, eager_start=True))
+        return tasks[-1]
+
+    def launch_app(_app_id, *, force_launch, callback_function):
+        if reply != "silence":
+            callback_function(reply == "start", None)
+
+    receiver = SimpleNamespace(launch_app=launch_app, launch_failure=SimpleNamespace(reason=refusal))
+    cast_player = SimpleNamespace(
+        protocol_id="cc", display_name="TV", available=True, extra_attributes={}, on_app_status_changed=None,
+        cancel_pending_app_quit=lambda: None, unregister_client_handler=lambda _handler: None,
+        cc=SimpleNamespace(app_id=None, socket_client=SimpleNamespace(receiver_controller=receiver)),
+    )
+    cast_player.update_state = lambda: updates.append(dict(cast_player.extra_attributes))
+    cast_player.player = SimpleNamespace(device_protocol=cast_player)
+    mass = SimpleNamespace(
+        loop=asyncio.get_running_loop(), create_task=create_task,
+        config=SimpleNamespace(
+            get_protocol_value=lambda _id, key: stored.get(key),
+            set_protocol_value=lambda _id, key, value: stored.__setitem__(key, value),
+        ),
+    )
+    provider = SimpleNamespace(mass=mass, logger=logging.getLogger("test"))
+    bridge = namespace["SendspinChromecastBridge"](provider, cast_player, SimpleNamespace(), "client")
+
+    async def evaluate_bridge(_protocol):
+        # the bridge manager stops the bridge of a device that was marked unsupported
+        await bridge.stop()
+
+    provider.bridge_manager = SimpleNamespace(evaluate_bridge=evaluate_bridge)
+    bridge._sendspin_client = None
+    return bridge, cast_player, updates, tasks
+
+
+@requires_py314
+@pytest.mark.parametrize(
+    ("reply", "refusal", "reason"),
+    [("silence", None, "launch_timeout"), ("refuse", "CAST_INIT_TIMEOUT", "launch_failed")],
+)
+def test_cast_launch_failure_keeps_its_own_reason_when_sendspin_is_withdrawn(reply, refusal, reason) -> None:
+    async def scenario():
+        bridge, cast_player, updates, tasks = _cast_bridge(reply, refusal)
+        await bridge._launch_sendspin_app()
+        await asyncio.gather(*tasks)
+        return cast_player, updates
+
+    cast_player, updates = asyncio.run(scenario())
+    # the device lost its Sendspin output, and the player still says why
+    assert cast_player.extra_attributes == {"sendspin_cast_state": "error", "sendspin_cast_failure": reason}
+    assert "audio_unsupported" not in str(updates)
+
+
+@requires_py314
+def test_cast_fatal_audio_error_is_the_one_reported_as_unsupported_audio() -> None:
+    async def scenario():
+        bridge, cast_player, _updates, _tasks = _cast_bridge()
+        await bridge._handle_fatal_audio_error()
+        return cast_player
+
+    cast_player = asyncio.run(scenario())
+    assert cast_player.extra_attributes == {"sendspin_cast_state": "error", "sendspin_cast_failure": "audio_unsupported"}
+
+
+@requires_py314
+def test_cast_receiver_state_goes_away_with_its_bridge() -> None:
+    async def scenario(state, reason=None, attached=True):
+        bridge, cast_player, updates, _tasks = _cast_bridge()
+        cast_player.extra_attributes["other"] = 1
+        bridge._publish_cast_receiver_status(state, reason)
+        if not attached:
+            cast_player.player = None
+        updates.clear()
+        await bridge.stop()
+        # a status the Cast thread had queued before the bridge stopped
+        bridge._publish_cast_receiver_status("playing")
+        return cast_player.extra_attributes, updates
+
+    # switching the Sendspin output off leaves nothing behind, whatever was shown
+    for state, reason in (("playing", None), ("connected", None), ("error", "receiver_error")):
+        assert asyncio.run(scenario(state, reason)) == ({"other": 1}, [{"other": 1}])
+    # a detached protocol is cleared too, but not updated: that would have it matched to a player
+    assert asyncio.run(scenario("playing", attached=False)) == ({"other": 1}, [])
+
+
 @requires_py314
 def test_cast_bridge_delay_is_configurable_before_receiver_connects() -> None:
     source = SENDSPIN_PLAYER.read_text(encoding="utf-8")
     patched = cast_delay.apply(source)
     assert cast_delay.apply(patched) == patched
-    assert 'underlying.provider.domain == "chromecast"' in patched
-    assert "not _OUTPUT_DELAY_COMMANDS.isdisjoint(player_role.state_supported_commands)" in patched
-    assert "range=(0, 5000)" in patched
+    assert "cast_bridge_manager.get_bridge_by_client_id(self.protocol_id) is not None" in patched
+    assert "if cast_bridge or self.supports_static_delay:" in patched
+    # the entry the gate guards is the server's own, with its own range constants
+    assert "range=(MIN_SENDSPIN_STATIC_DELAY, MAX_SENDSPIN_STATIC_DELAY)" in patched
     assert "sendspin_cast_delay.py" in (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match="Cast delay anchor found 0 times"):
         cast_delay.apply("class SendspinPlayer: pass")
@@ -621,38 +851,57 @@ def test_cast_bridge_delay_is_configurable_before_receiver_connects() -> None:
     tree = ast.parse(patched)
     player = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SendspinPlayer")
     method = next(node for node in player.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "get_config_entries")
+    # the helper the patch calls must exist on the same class in the pinned release
+    assert any(isinstance(node, ast.FunctionDef) and node.name == "_get_cast_bridge_manager" for node in player.body)
     method_source = "\n".join(f"    {line}" for line in ast.unparse(method).splitlines())
     namespace = {
         "ConfigEntry": lambda **kwargs: kwargs,
-        "ConfigEntryType": type("ConfigEntryType", (), {"INTEGER": "integer"}),
+        "ConfigEntryType": type("ConfigEntryType", (), {"INTEGER": "integer", "LABEL": "label", "STRING": "string"}),
         "CONF_SENDSPIN_STATIC_DELAY": "sendspin_static_delay",
+        "MIN_SENDSPIN_STATIC_DELAY": 0,
+        "MAX_SENDSPIN_STATIC_DELAY": 5000,
         "_OUTPUT_DELAY_COMMANDS": frozenset({"set_output_delay", "set_static_delay"}),
-        "HIDDEN_ANNOUNCE_VOLUME_CONFIG_ENTRIES": [],
+        "_CROSSFADE_DIFFERENT_SAMPLE_RATES_HIDDEN": {"key": "crossfade_hidden"},
+        "BridgePlayerRole": type("BridgePlayerRole", (), {}),
+        "PlayerPersistentState": object,
+        "cast": lambda _type, value: value,
     }
     class_source = "class Base:\n    async def get_config_entries(self): return []\nclass Player(Base):\n" + method_source
     exec(class_source, namespace)  # noqa: S102
     instance = namespace["Player"]()
     instance.static_delay_default_ms = 330
-    instance._hass_announce_entity_id = None
+    instance.protocol_id = "cast-bridge-id"
+    instance.playback_quality_codecs = ()
     instance._player_role = None
-    for domain, expected in (("chromecast", 1), ("airplay", 0)):
-        underlying = type("Underlying", (), {"provider": type("Provider", (), {"domain": domain})()})()
-        players = type("Players", (), {"get_player": lambda self, _, u=underlying: u})()
-        instance.mass = type("Mass", (), {"players": players})()
-        instance.underlying_player_id = "base-id"
+    instance.supports_static_delay = False
+    instance.api = type("Api", (), {"is_connected": True})()
+    instance.provider = type("Provider", (), {"is_virtual_player": lambda self, _: False})()
+
+    def delay_entries() -> list[dict]:
         entries = asyncio.run(instance.get_config_entries())
-        assert len(entries) == expected
-        if expected:
-            assert entries[0]["key"] == "sendspin_static_delay"
-            assert entries[0]["default_value"] == 330
-            assert entries[0]["range"] == (0, 5000)
-    instance._player_role = type("Role", (), {"get_supported_formats": lambda self: [], "state_supported_commands": {"set_static_delay"}})()
-    assert len(asyncio.run(instance.get_config_entries())) == 1
+        return [entry for entry in entries if entry["key"] == "sendspin_static_delay"]
+
+    known_bridges = {"cast-bridge-id": object()}
+    bridge_manager = type("Manager", (), {"get_bridge_by_client_id": lambda self, client_id: known_bridges.get(client_id)})()
+    # an idle Cast bridge: no live role, but the Chromecast provider knows this protocol id
+    instance._get_cast_bridge_manager = lambda: bridge_manager
+    entries = delay_entries()
+    assert len(entries) == 1
+    assert entries[0]["default_value"] == 330
+    assert entries[0]["range"] == (0, 5000)
+    # some other bridge the Cast manager does not know, and no Chromecast provider at all
+    instance.protocol_id = "airplay-bridge-id"
+    assert delay_entries() == []
+    instance._get_cast_bridge_manager = lambda: None
+    assert delay_entries() == []
+    # a live role that takes a delay still gets the entry without any bridge
+    instance.supports_static_delay = True
+    assert len(delay_entries()) == 1
 
 
 def test_the_fixture_matches_the_pinned_server_release() -> None:
     dockerfile = (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
-    assert 'ARG SERVER_VERSION="2.10.15"' in dockerfile, (
+    assert 'ARG SERVER_VERSION="2.11.1"' in dockerfile, (
         "the server moved; refresh the tests/fixtures/*_<version>.py copies from the new "
         "release and re-check the anchors in music_assistant_lm/patches/*.py"
     )
@@ -695,43 +944,6 @@ def test_design_doc_lists_every_build_time_script_with_the_right_counts() -> Non
     assert (total, anchor_count, plugin_count) == (len(scripts), len(anchors), len(plugins))
 
 
-def _parse_server_version(dockerfile_text: str) -> tuple[int, ...]:
-    """Parse a Dockerfile's pinned SERVER_VERSION as a tuple of ints.
-
-    CalVer-ish MAJOR.MINOR.PATCH, but tolerate a trailing dev/beta suffix
-    (e.g. "2.11.0b1") by only parsing the leading digit groups. Split out
-    from `_pinned_server_version` so the parsing/compare logic itself can be
-    unit tested against synthetic input without touching the real Dockerfile.
-    """
-    match = re.search(r'ARG SERVER_VERSION="(\d+)\.(\d+)\.(\d+)', dockerfile_text)
-    assert match, 'could not find ARG SERVER_VERSION="MAJOR.MINOR.PATCH..." in the Dockerfile'
-    return tuple(int(part) for part in match.groups())
-
-
-def _pinned_server_version() -> tuple[int, ...]:
-    """Parse the real Dockerfile's pinned SERVER_VERSION as a tuple of ints."""
-    dockerfile = (ROOT / "music_assistant_lm" / "Dockerfile").read_text(encoding="utf-8")
-    return _parse_server_version(dockerfile)
-
-
-def test_parse_server_version_compares_correctly_around_the_2_11_boundary() -> None:
-    """The tripwire's version compare must pass at 2.10.5 and fail at 2.11.0."""
-    assert _parse_server_version('ARG SERVER_VERSION="2.10.5"') < (2, 11, 0)
-    assert _parse_server_version('ARG SERVER_VERSION="2.11.0"') >= (2, 11, 0)
-    # a trailing dev/beta suffix must not break parsing
-    assert _parse_server_version('ARG SERVER_VERSION="2.11.0b1"') >= (2, 11, 0)
-
-
-def test_playlist_bridge_requires_responsibility_review_at_2_11() -> None:
-    """Migration parity does not establish archive parity at an upstream bump."""
-    assert _pinned_server_version() < (2, 11, 0), (
-        "SERVER_VERSION reached 2.11.0+: review migration parity and preserve or "
-        "replace archival before retiring the bridge. Read "
-        "docs/playlist-bridge-vs-upstream.md. Selected enrichment captures do not "
-        "yet replace builtin mirror application or bulk controls."
-    )
-
-
 def test_apply_adds_source_mirroring_and_select_source() -> None:
     patched = patch.apply(UPSTREAM.read_text(encoding="utf-8"))
 
@@ -744,6 +956,9 @@ def test_apply_adds_source_mirroring_and_select_source() -> None:
     assert 'elif key == "source_list":' in patched
     assert 'self._extra_attributes["hass_source"]' in patched
     assert 'service="select_source"' in patched
+    # from 2.11 the Home Assistant player is a protocol object: its entity id is protocol_id
+    assert 'target={"entity_id": self.protocol_id}' in patched
+    assert "self.player_id" not in patched
     assert "from music_assistant_models.errors import PlayerCommandFailed" in patched
     # the External passive source the provider adds for next/previous stays
     assert 'if x.id == "External"]' in patched
@@ -772,15 +987,22 @@ def test_steer_marks_queue_items_and_prefers_their_provider() -> None:
     assert "_play_source_provider" in names
     # the request's uri is read before it resolves to the library item
     assert loader.index("steer_uri, strict_provider = self._play_source_steer(item)") < loader.index(
-        "media_item = await self.mass.music.get_item_by_uri(steer_uri)"
+        "media_item = await self._resolve_play_media_entry(requested, playback_user)"
     )
+    # and a str request reaches the resolver without its local-only prefix
+    assert "                    if isinstance(requested, str):\n                        requested = steer_uri\n" in loader
+    # every item of the request is marked: the map is keyed by the resolved entries the queue is built from
+    assert "steered.update((id(x), steer_value) for x in resolved_items)" in loader
+    assert "if steer := steered.get(id(resolved)):" in loader
     assert 'queue_item.extra_attributes["preferred_provider"] = steer_provider' in loader
     assert 'queue_item.extra_attributes["strict_provider"] = steer_provider' in loader
-    # the streams side puts it ahead of the quality order, before the user's filter
-    assert "preferred_providers = [steer, *preferred_providers]" in audio
-    assert audio.index("preferred_providers = [steer, *preferred_providers]") < audio.index(
-        "candidates = self._get_streamdetail_candidates("
+    # the streams side pins the item's copy on that provider before the candidates are ranked
+    assert "pinned = steer_copies[0] if steer_copies else pinned" in audio
+    assert audio.index("pinned = steer_copies[0] if steer_copies else pinned") < audio.index(
+        "def streamdetail_candidates("
     )
+    # the pin is what ranks first in the pinned server; "preferred" is only a set of accounts
+    assert "pinned=pinned," in audio
     # strict applies to initial candidates, cached details, capacity retry candidates,
     # and disables on-demand cross-provider matching.
     assert "# strict plays may never reuse details from another provider" in audio
@@ -789,6 +1011,93 @@ def test_steer_marks_queue_items_and_prefers_their_provider() -> None:
     assert "not strict_provider  # trooperthorn: play_source_steer" in audio
     assert "Local-only provider {strict_provider!r} cannot serve" in audio
     assert "or not cached_provider.available" in audio
+
+
+def test_steer_pins_the_copy_on_the_named_provider() -> None:
+    """The steer must rank first under the pinned server's own ordering, whatever the user's accounts."""
+    import textwrap
+    from dataclasses import dataclass, replace
+
+    # the block the patch adds after the policy is read, run as written
+    block = next(
+        replacement for anchor, replacement in steer.EDITS[steer.STREAMS_AUDIO]
+        if "steer_copies = sorted(" in replacement
+    )
+    block = textwrap.dedent(block.split("\n", 1)[1])
+
+    class StreamSourceMode(enum.Enum):
+        BEST_QUALITY = "best_quality"
+        BEST_QUALITY_PER_TRACK = "best_quality_per_track"
+        PREFER_LOCAL = "prefer_local"
+
+    @dataclass(frozen=True)
+    class Policy:
+        mode: StreamSourceMode = StreamSourceMode.BEST_QUALITY
+        upgrade_below: int | None = None
+
+    def mapping(instance: str, item_id: str, available: bool = True):
+        return SimpleNamespace(
+            provider_instance=instance, provider_domain=instance.split("--")[0], item_id=item_id,
+            available=available, audio_format=None, quality=0,
+        )
+
+    disk = mapping("filesystem_local--one", "Music/b.flac")
+    disk_other = mapping("filesystem_local--one", "Music/a.flac")
+    gone = mapping("filesystem_local--one", "Music/0.flac", available=False)
+    spotify = mapping("spotify--one", "abc")
+
+    def run(extra: dict, strict: str | None, policy: Policy, native_pin=None):
+        scope = {
+            "strict_provider": strict,
+            "queue_item": SimpleNamespace(extra_attributes=extra),
+            "media_item": SimpleNamespace(provider_mappings=[spotify, disk, disk_other, gone]),
+            "pinned": native_pin,
+            "policy": policy,
+            "replace": replace,
+            "StreamSourceMode": StreamSourceMode,
+        }
+        exec(block, scope)  # noqa: S102 - the patch's own replacement text
+        return scope["pinned"], scope["policy"]
+
+    per_track = Policy(StreamSourceMode.BEST_QUALITY_PER_TRACK, upgrade_below=3)
+    # no steer: the server's own pin and policy are left alone
+    assert run({}, None, per_track, ("spotify--one", "abc")) == (("spotify--one", "abc"), per_track)
+    # a steer pins an available copy on that provider, the same one at every selection,
+    # and holds it against per-track ranking and quality upgrades
+    pinned, policy = run({"preferred_provider": "filesystem_local--one"}, None, per_track, ("spotify--one", "abc"))
+    assert pinned == ("filesystem_local--one", "Music/a.flac")
+    assert policy == Policy(StreamSourceMode.BEST_QUALITY, None)
+    # a steer the item has no copy for changes nothing: the others serve it
+    assert run({"preferred_provider": "tidal--one"}, None, per_track) == (None, per_track)
+    # a strict steer may name the domain, and never leaves an upgrade search on
+    pinned, policy = run({"strict_provider": "filesystem_local"}, "filesystem_local", per_track)
+    assert pinned == ("filesystem_local--one", "Music/a.flac")
+    assert run({}, "tidal", per_track)[1].upgrade_below is None
+
+    # the pinned server's ranking key: the pin outranks local preference, the user's accounts and quality
+    tree = ast.parse((ROOT / "tests" / "fixtures" / "stream_sources_2_11_1.py").read_text(encoding="utf-8"))
+    sort_key = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_sort_key")
+    for argument in sort_key.args.args:
+        argument.annotation = None
+    sort_key.returns = None
+    scope = {"StreamSourceMode": StreamSourceMode, "quality_tier": lambda audio_format: 0}
+    exec(ast.unparse(sort_key), scope)  # noqa: S102 - one pure function of the pinned server
+    key = scope["_sort_key"]
+    policy = Policy(StreamSourceMode.PREFER_LOCAL)
+    owned = ["spotify--one"]
+    spotify.quality = 10
+    pin = ("filesystem_local--one", "Music/a.flac")
+    ranked = sorted(
+        [("spotify--one", spotify, True), ("filesystem_local--one", disk, False), ("filesystem_local--one", disk_other, False)],
+        key=lambda c: key(c[0], c[1], c[2], pin, owned, policy),
+    )
+    assert ranked[0][1] is disk_other
+    # without the pin the user's own streaming account wins once local is not preferred: the case the steer exists for
+    unpinned = sorted(
+        [("spotify--one", spotify, True), ("filesystem_local--one", disk_other, False)],
+        key=lambda c: key(c[0], c[1], c[2], None, owned, Policy()),
+    )
+    assert unpinned[0][1] is spotify
 
 
 @requires_py314
@@ -827,6 +1136,9 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
                 raise ProviderStreamLimitError()
             return object()
 
+    async def playback_sources(mass, queue_item):
+        return SimpleNamespace(allowed=None, preferred=[], usable=None)
+
     namespace = {
         "asyncio": asyncio,
         "AudioError": AudioError,
@@ -835,6 +1147,13 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
         "ProviderStreamLimitError": ProviderStreamLimitError,
         "Track": Track,
         "partial": __import__("functools").partial,
+        "playback_sources": playback_sources,
+        "ResourceTemporarilyUnavailable": type("ResourceTemporarilyUnavailable", (Exception,), {}),
+        "RetriesExhausted": type("RetriesExhausted", (Exception,), {}),
+        "AudioNotWanted": type("AudioNotWanted", (Exception,), {}),
+        "ProviderPlayingElsewhereError": type("ProviderPlayingElsewhereError", (ProviderStreamLimitError,), {}),
+        "MusicProvider": type("MusicProvider", (), {}),
+        "STREAM_SLOT_MATCH_TIMEOUT": 1,
     }
     exec(source, namespace)  # noqa: S102
     ctl = namespace["Controller"]()
@@ -852,15 +1171,30 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
         player_queues=SimpleNamespace(
             queue_data_or_none=lambda queue_id: None,
             track_fully_buffered=lambda queue_id, queue_item_id: None,
+            release_unneeded_audio=lambda queue_id: None,
+            has_stream_slot_to_take_over=lambda provider, queue_id: False,
+            refuse_held_stream_slot=lambda provider, queue_id: None,
+            register_audio_buffer=lambda *args: None,
+            wants_audio=lambda *args: True,
         ),
     )
-    ctl._get_mapping_providers = lambda mapping: (local,)
-    ctl._has_alternative_match_providers = lambda item: False
+    ctl._source_selection = SimpleNamespace(
+        get_stream_providers=lambda mapping, usable: (local,),
+        has_alternative_match_providers=lambda item, allowed: False,
+    )
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    ctl._release_unneeded_sources = nothing
+    ctl._refuse_source_playing_elsewhere = nothing
+    ctl._may_release_audio = lambda *args: True
+    ctl._stream_slot_undecided = lambda *args: False
 
     def details(provider):
         return SimpleNamespace(
             provider=provider, seek_position=0, fade_in=False,
-            prefer_album_loudness=False, queue_session_id=None,
+            prefer_album_loudness=False, queue_session_id=None, buffer=None,
         )
 
     async def get_stream_details(*args, **kwargs):
@@ -875,14 +1209,14 @@ def test_strict_steer_discards_cross_provider_buffer_before_acquisition() -> Non
         ]),
         queue_id="queue", queue_item_id="queue-item", name="Song",
     )
-    asyncio.run(ctl._get_audio_buffer(item, 0, "test", 0, True))
+    asyncio.run(ctl._get_audio_buffer(item, 0, "test", 0, True, False, None, None))
     assert AudioBuffer.calls == [local.instance_id]
     assert item.streamdetails.provider == local.instance_id
 
     # A saturated local source may be retried, but cannot trigger a Spotify match.
     AudioBuffer.calls.clear()
     AudioBuffer.fail_once = True
-    asyncio.run(ctl._get_audio_buffer(item, 0, "capacity retry", 1, True))
+    asyncio.run(ctl._get_audio_buffer(item, 0, "capacity retry", 1, True, False, None, None))
     assert AudioBuffer.calls == [local.instance_id, local.instance_id]
 
 
@@ -947,6 +1281,80 @@ def test_strict_steer_contract_rejects_bad_targets_and_consumes_m3u_marker() -> 
     assert item.provider_mappings == {real}
 
 
+def _extracted(source: str, name: str, namespace: dict, *, cls: str | None = None):
+    """Return one function of a patched module, executed on its own."""
+    scope = ast.parse(source).body
+    if cls is not None:
+        scope = next(node for node in scope if isinstance(node, ast.ClassDef) and node.name == cls).body
+    node = next(n for n in scope if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+    exec("from __future__ import annotations\n" + ast.unparse(node), namespace)  # noqa: S102
+    return namespace[name]
+
+
+def test_steer_local_only_playlist_entries_are_strict_however_they_are_queued() -> None:
+    """The marker is on the tracks of a playlist; the play request itself only names the playlist."""
+    from types import SimpleNamespace
+
+    class QueueItem(SimpleNamespace):
+        @classmethod
+        def from_media_item(cls, queue_id, media_item):
+            return cls(queue_id=queue_id, media_item=media_item, extra_attributes={})
+
+    helpers = steer.apply(QUEUE_HELPERS.read_text(encoding="utf-8"), steer.EDITS[steer.QUEUE_HELPERS])
+    build = _extracted(helpers, "build_queue_item", {"QueueItem": QueueItem, "Track": (), "MediaItemMetadata": object})
+
+    def attributes(*mappings):
+        item = SimpleNamespace(provider_mappings=[SimpleNamespace(provider_domain=d, item_id=i) for d, i in mappings])
+        return build("queue", item, userid=None).extra_attributes
+
+    local = ("filesystem_local", "Music/example.flac")
+    strict = {"preferred_provider": "filesystem_local--abc", "strict_provider": "filesystem_local--abc"}
+    assert attributes(local, ("local_only", "filesystem_local--abc")) == strict
+    assert attributes(local, ("spotify", "1")) == {}
+    assert build("queue", SimpleNamespace(), userid=None).extra_attributes == {}
+    # a marker that names no single source must refuse the play, not widen it
+    refused = {"preferred_provider": "local_only", "strict_provider": "local_only"}
+    assert attributes(local, ("local_only", "")) == refused
+    assert attributes(local, ("local_only", "a"), ("local_only", "b")) == refused
+
+
+@requires_py314
+def test_steer_local_only_entry_is_not_swapped_for_its_library_item() -> None:
+    """With its source away an entry was looked up in the library, whose item has the Spotify copy."""
+    import asyncio
+    from types import SimpleNamespace
+
+    source = steer.apply(BUILTIN_PROVIDER.read_text(encoding="utf-8"), steer.EDITS[steer.BUILTIN])
+    listed = SimpleNamespace(provider_mappings=[SimpleNamespace(available=False)])
+    library_item = object()
+
+    async def get_library_item_by_prov_id(item_id, provider):
+        return library_item
+
+    controller = SimpleNamespace(get_library_item_by_prov_id=get_library_item_by_prov_id)
+    resolve = _extracted(
+        source,
+        "_resolve_playlist_item",
+        {
+            "construct_media_item_from_playlist_item": lambda item, mass: listed,
+            "MediaType": type("MediaType", (str,), {"SOUND_EFFECT": "sound_effect"}),
+            "InvalidDataError": ValueError,
+        },
+        cls="BuiltinProvider",
+    )
+    provider = SimpleNamespace(mass=SimpleNamespace(music=SimpleNamespace(get_controller=lambda media_type: controller)))
+
+    def entry(*domains):
+        providers = [SimpleNamespace(domain=d, item_id="x", instance_id="") for d in domains]
+        return SimpleNamespace(metadata={}, providers=providers)
+
+    assert asyncio.run(resolve(provider, entry("filesystem_local"))) is library_item
+    assert asyncio.run(resolve(provider, entry("local_only", "filesystem_local"))) is listed
+    # nor does the repair at startup drop the marker
+    assert '*(p for p in item.providers if p.domain == "local_only"),' in source
+    assert "item.providers = enriched.providers\n" not in source
+
+
 def test_steer_is_idempotent_and_refuses_a_moved_module() -> None:
     once = steer.apply(QUEUE_LOADER.read_text(encoding="utf-8"), steer.EDITS[steer.QUEUE_LOADER])
     assert steer.apply(once, steer.EDITS[steer.QUEUE_LOADER]) == once
@@ -955,18 +1363,19 @@ def test_steer_is_idempotent_and_refuses_a_moved_module() -> None:
 
 
 @requires_py314
-def test_steer_main_patches_both_files_once(tmp_path: Path) -> None:
-    loader = tmp_path / "queue_loader.py"
-    audio = tmp_path / "audio.py"
-    loader.write_bytes(QUEUE_LOADER.read_bytes())
-    audio.write_bytes(STREAMS_AUDIO.read_bytes())
-    assert steer.main(["x", str(loader), str(audio)]) == 0
-    first = (loader.read_bytes(), audio.read_bytes())
+def test_steer_main_patches_every_file_once(tmp_path: Path) -> None:
+    paths = []
+    for fixture in (QUEUE_LOADER, STREAMS_AUDIO, QUEUE_HELPERS, BUILTIN_PROVIDER):
+        paths.append(tmp_path / fixture.name)
+        paths[-1].write_bytes(fixture.read_bytes())
+    argv = ["x", *map(str, paths)]
+    assert steer.main(argv) == 0
+    first = [path.read_bytes() for path in paths]
     assert all(steer.MARKER.encode() in text and b"\r\n" not in text for text in first)
-    assert steer.main(["x", str(loader), str(audio)]) == 0
-    assert (loader.read_bytes(), audio.read_bytes()) == first
-    with pytest.raises(SystemExit, match="expected 2 paths"):
-        steer.main(["x", str(loader)])
+    assert steer.main(argv) == 0
+    assert [path.read_bytes() for path in paths] == first
+    with pytest.raises(SystemExit, match="expected 4 paths"):
+        steer.main(argv[:2])
 
 
 @requires_py314
@@ -988,6 +1397,8 @@ def test_opus_bitrate_reaches_the_encoder_and_the_config() -> None:
     assert "transform_options=(" in role
     # the provider exposes and applies the setting on every config update
     assert "key=CONF_SENDSPIN_OPUS_BITRATE" in provider
+    assert provider.index("entries.append(quality_entry)") < provider.index("key=CONF_SENDSPIN_OPUS_BITRATE")
+    compile(provider, "player.py", "exec")
     assert provider.index("self._apply_opus_bitrate()") < provider.index("await self._apply_preferred_format()")
 
 
@@ -1038,16 +1449,67 @@ def test_folder_browser_manifest_and_module_are_valid() -> None:
     # anchor patch
     assert '"config/providers/browse_path"' in folders.INIT_PY
     assert "required_scope=Scope.CONFIG_PROVIDERS_WRITE" in folders.INIT_PY
-    assert "from music_assistant.helpers.security import is_safe_path" in folders.INIT_PY
-    # the same roots, safety check and listing behavior as the anchor patch
-    assert '{"path": "/music", "label": "Music drive"}' in folders.INIT_PY
-    assert '{"path": "/media", "label": "Media"}' in folders.INIT_PY
-    assert '{"path": "/share", "label": "Share"}' in folders.INIT_PY
-    assert 'entry.name.startswith(".")' in folders.INIT_PY
-    assert "folders[:500]" in folders.INIT_PY
 
     strings = json.loads(folders.STRINGS_JSON)
     assert strings["manifest"]["description"] == manifest["description"]
+
+
+def test_folder_browser_offers_only_folders_a_local_files_source_accepts() -> None:
+    """The 2.11 setup flow refuses /share and bare /music, so neither may be offered."""
+    import posixpath
+
+    def location(path, name, usage="media"):
+        return SimpleNamespace(path=path, name=name, usage=usage)
+
+    class Storage:
+        """The storage controller calls the plugin makes, with the drive of this app mounted."""
+
+        locations: list = []
+
+        async def refresh(self):
+            self.locations = [
+                location("/media", "Media folder"), location("/music/USB", "USB"),
+                location("/data", "Data", "data"),
+            ]
+
+        def get_locations(self):
+            return self.locations
+
+        async def is_available(self, path):
+            return path != "/media"
+
+        def can_hold_music_source(self, path, manages_all_sources):
+            assert manages_all_sources is True  # the command requires the scope that says so
+            return any(f"{path}/".startswith(f"{loc.path}/") for loc in self.locations if loc.usage == "media")
+
+        async def list_folders(self, path):
+            if not self.can_hold_music_source(path, True):
+                raise ValueError(f"Not inside a storage location: {path}")
+            return ["Albums", "Singles"]
+
+    body = folders.INIT_PY.split("class FolderBrowserProvider(PluginProvider):\n", 1)[1]
+    namespace = {
+        "asyncio": asyncio, "os": SimpleNamespace(path=posixpath), "StorageUsage": SimpleNamespace(MEDIA="media"),
+    }
+    exec("from __future__ import annotations\nclass Ctl:\n" + body, namespace)  # noqa: S102
+    ctl = namespace["Ctl"]()
+    ctl.mass = SimpleNamespace(storage=Storage())
+
+    roots = [
+        {"path": "/media", "label": "Media folder", "present": False},
+        {"path": "/music/USB", "label": "USB", "present": True},
+    ]
+    assert asyncio.run(ctl.browse_path()) == {"roots": roots, "path": None, "parent": None, "folders": []}
+    assert asyncio.run(ctl.browse_path("/music/USB/")) == {
+        "roots": roots, "path": "/music/USB", "parent": None,
+        "folders": [
+            {"name": "Albums", "path": "/music/USB/Albums"}, {"name": "Singles", "path": "/music/USB/Singles"},
+        ],
+    }
+    assert asyncio.run(ctl.browse_path("/music/USB/Albums"))["parent"] == "/music/USB"
+    for refused in ("/share", "/music", "/data", "/music/USB/../../etc"):
+        with pytest.raises(ValueError, match="Not inside"):
+            asyncio.run(ctl.browse_path(refused))
 
 
 def test_folder_browser_main_writes_once_and_is_idempotent(tmp_path: Path) -> None:
@@ -1265,50 +1727,25 @@ def test_playlist_bridge_manifest_and_module_are_valid() -> None:
     assert manifest["domain"] == "playlist_bridge"
     assert manifest["codeowners"] == ["@trooperthorn"]
     compile(bridge.INIT_PY, "playlist_bridge/__init__.py", "exec")
-    assert "migrate_playlist" in bridge.INIT_PY
-    assert "archive_playlists" in bridge.INIT_PY
     assert '"playlist_bridge/archive_playlists"' in bridge.INIT_PY
+    # the old command name stays registered for fork frontends that still call it
+    assert '"playlist_bridge/migrate_playlist"' in bridge.INIT_PY
     assert bridge.INIT_PY.count("required_scope=Scope.LIBRARY_WRITE") == 2
     # a long bulk archive job must never jump ahead of interactive tasks
     assert "priority=True" not in bridge.INIT_PY.split("async def archive_playlists")[1].split("async def _archive_playlists")[0]
-    # the throwaway builtin copy created during a migration must always be
-    # cleaned up, success or failure
-    assert "await builtin.library_remove(matched_playlist.item_id, MediaType.PLAYLIST)" in bridge.INIT_PY
-    # the plugin must resolve destinations from the caller's own configured
-    # providers, not a global domain lookup, or it reintroduces the
-    # scope-escape bug the closed upstream PR shipped
-    assert "self.mass.music.providers" in bridge.INIT_PY
-    assert "self.mass.get_provider(destination" not in bridge.INIT_PY
+    # server 2.11 dropped or reshaped everything the fork's own migration called
+    # (is_safe_name, the builtin import_playlist return value, the matching
+    # call's signature and playlists.tracks); none of it may come back
+    for gone in ("is_safe_name", "match_imported_playlist_tracks", "builtin.import_playlist", "playlists.tracks("):
+        assert gone not in bridge.INIT_PY, gone
     # translation_owner must come from the base Provider property
     # (f"provider.{domain}"), not the bare domain, or the background task's
     # translation key never resolves
     assert "translation_owner=self.translation_owner" in bridge.INIT_PY
 
-    # guards ported from upstream #5989 -- see the module docstring and the
-    # inline "mirrors upstream #5989" comments for why each one exists
-    assert "item.available" in bridge.INIT_PY  # exclude unavailable providers before matching
-    assert "is_dynamic" in bridge.INIT_PY  # reject dynamic source playlists
-    assert "is_streaming_provider" in bridge.INIT_PY  # reject non-streaming, non-builtin destinations
-    assert "PLAYLIST_TRACKS_EDIT" in bridge.INIT_PY  # destination must support editing playlists
-    assert "supported_media_types" in bridge.INIT_PY  # destination must support track playlists
-    assert "is_safe_name" in bridge.INIT_PY  # validate the destination playlist name
-    assert "from music_assistant.helpers.security import is_safe_name" in bridge.INIT_PY
-    # the source playlist's own provider must also be available/allowed, not
-    # just the destination
-    assert "playlist.provider_mappings" in bridge.INIT_PY
-
     strings = json.loads(bridge.STRINGS_JSON)
     assert strings["manifest"]["description"] == manifest["description"]
-    assert strings["background_task"]["playlist_bridge_migrate"] == "Migrate playlist {0} to {1}"
-    assert strings["background_task"]["playlist_bridge_archive"] == "Archive playlists ({0})"
-
-
-def test_playlist_bridge_match_policy_docstring_states_it_has_no_effect() -> None:
-    """match_policy must never be presented as honoured; see docs/playlist-bridge-vs-upstream.md."""
-    assert "HAS NO EFFECT IN THIS BRIDGE" in bridge.INIT_PY
-    assert "PlaylistMatchPolicy" in bridge.INIT_PY
-    assert "server PR #5989" in bridge.INIT_PY
-    assert "2.11.0" in bridge.INIT_PY
+    assert strings["background_task"] == {"playlist_bridge_archive": "Archive playlists ({0})"}
 
 
 # playlist_bridge behavior: the real server package is not installed in this
@@ -1316,25 +1753,34 @@ def test_playlist_bridge_match_policy_docstring_states_it_has_no_effect() -> Non
 # handful of server names it actually touches at runtime, same technique as
 # _library_trash_provider above. Annotations are postponed (the plugin
 # itself carries `from __future__ import annotations`) so server-only types
-# used only as type hints (Playlist, MusicProvider, BackgroundTask) never
+# used only as type hints (BackgroundTask) never
 # need real stand-ins; only names used in executable statements do.
-
-
-class _StubMediaType:
-    TRACK = "track"
-    PLAYLIST = "playlist"
 
 
 class _StubMusicAssistantError(Exception):
     pass
 
 
-class _StubProviderUnavailableError(_StubMusicAssistantError):
+class _StubInsufficientPermissionsError(_StubMusicAssistantError):
     pass
 
 
-class _StubMusicProvider:
-    """Marker base so the plugin's isinstance(provider, MusicProvider) checks pass."""
+# stands in for the server's current_user context variable
+_ACTING_USER: ContextVar = ContextVar("acting_user", default=None)
+
+
+class _User:
+    def __init__(self, user_id: str, scopes: tuple[str, ...] = ("LIBRARY_WRITE",)) -> None:
+        self.user_id = user_id
+        self.scopes = scopes
+
+
+class _StubPlaylistMatchPolicy(enum.StrEnum):
+    """The values of music_assistant_models.enums.PlaylistMatchPolicy at 1.1.264."""
+
+    EXACT = "exact"
+    SAME_RECORDING = "same_recording"
+    BEST_EFFORT = "best_effort"
 
 
 def _playlist_bridge_provider():
@@ -1355,12 +1801,14 @@ def _playlist_bridge_provider():
         calls["report"].append(markdown)
 
     namespace = {
-        "MediaType": _StubMediaType,
         "MusicAssistantError": _StubMusicAssistantError,
-        "ProviderUnavailableError": _StubProviderUnavailableError,
         "InvalidDataError": _StubMusicAssistantError,
-        "MusicProvider": _StubMusicProvider,
-        "is_safe_name": lambda name: ".." not in name and "/" not in name,
+        "InsufficientPermissions": _StubInsufficientPermissionsError,
+        "PlaylistMatchPolicy": _StubPlaylistMatchPolicy,
+        "Scope": enum.Enum("Scope", "LIBRARY_WRITE"),
+        "get_current_user": _ACTING_USER.get,
+        "set_current_user": _ACTING_USER.set,
+        "has_scope": lambda user, scope: scope.name in user.scopes,
         "update_current_task_progress_from_index": update_current_task_progress_from_index,
         "report_current_task_failure": report_current_task_failure,
         "set_current_task_report": set_current_task_report,
@@ -1380,102 +1828,45 @@ class _Mapping:
 
 
 class _Playlist:
-    def __init__(self, item_id, name, mappings, is_dynamic=False) -> None:
+    def __init__(self, item_id, name, mappings, is_dynamic=False, private_to=None, owner=None) -> None:
+        self.access = type("Access", (), {"owner": owner})() if owner else None
+        self.private_to = private_to
         self.item_id = item_id
         self.name = name
         self.provider_mappings = mappings
         self.is_dynamic = is_dynamic
 
 
-class _Track:
-    def __init__(self, provider_mappings) -> None:
-        self.provider_mappings = provider_mappings
-
-
-class _BuiltinProvider(_StubMusicProvider):
-    """Stands in for self.mass.get_provider("builtin") in _migrate_playlist."""
-
-    def __init__(self) -> None:
-        self.removed: list[tuple] = []
-
-    async def import_playlist(self, m3u_data):
-        return _Playlist("matched-1", "Matched", [])
-
-    async def match_imported_playlist_tracks(self, item_id, instance_ids):
-        return None
-
-    async def library_remove(self, item_id, media_type):
-        self.removed.append((item_id, media_type))
-        return True
-
-
-class _Destination:
-    def __init__(self, instance_id="spotify1", name="Spotify", fail=False) -> None:
-        self.instance_id = instance_id
-        self.name = name
-        self.fail = fail
-
-    async def add_playlist_tracks(self, item_id, track_ids):
-        if self.fail:
-            raise _StubMusicAssistantError("destination rejected tracks")
-
-
-class _MigratePlaylistsController:
-    """The self.mass.music.playlists surface _migrate_playlist calls."""
-
-    def __init__(self, tracks_for_matched) -> None:
-        self._tracks_for_matched = tracks_for_matched
-
-    async def export_playlist(self, item_id):
-        return f"m3u:{item_id}"
-
-    async def create_playlist(self, name, media_types, instance_id):
-        return _Playlist("new-1", name, [_Mapping("spotify", instance_id, "new-item-1")])
-
-    async def tracks(self, item_id, provider):
-        for track in self._tracks_for_matched:
-            yield track
-
-
-def _migrate_mass(builtin, playlists_controller):
-    music = type("Music", (), {"playlists": playlists_controller})()
-    return type("Mass", (), {"music": music, "get_provider": lambda self, domain: builtin if domain == "builtin" else None})()
-
-
-def test_migrate_playlist_removes_throwaway_builtin_playlist_on_success() -> None:
+def test_migrate_playlist_forwards_to_the_server_command() -> None:
     import asyncio
 
-    builtin = _BuiltinProvider()
-    matched_track = _Track([_Mapping("spotify", "spotify1", "dest-track-1")])
+    forwarded: list[tuple] = []
+
+    class _Playlists:
+        async def migrate_playlist(self, db_playlist_id, destination_provider="builtin", name=None, match_policy=None):
+            forwarded.append((db_playlist_id, destination_provider, name, match_policy))
+            return "task"
+
     ctl, _calls = _playlist_bridge_provider()
-    ctl.mass = _migrate_mass(builtin, _MigratePlaylistsController([matched_track]))
+    ctl.mass = type("Mass", (), {"music": type("Music", (), {"playlists": _Playlists()})()})()
 
-    playlist = _Playlist("10", "My Playlist", [])
-    destination = _Destination()
+    # the argument order of the released frontend call: id, destination, policy, name
+    assert asyncio.run(ctl.migrate_playlist("10", "spotify1", "exact", "Copy")) == "task"
+    assert asyncio.run(ctl.migrate_playlist("11", "builtin")) == "task"
+    assert forwarded == [
+        ("10", "spotify1", "Copy", _StubPlaylistMatchPolicy.EXACT),
+        ("11", "builtin", None, _StubPlaylistMatchPolicy.SAME_RECORDING),
+    ]
+    with pytest.raises(_StubMusicAssistantError, match="not a playlist match policy"):
+        asyncio.run(ctl.migrate_playlist("12", "builtin", "anything goes"))
+    assert len(forwarded) == 2
 
-    asyncio.run(ctl._migrate_playlist(playlist, destination, "My Playlist"))
 
-    # the throwaway builtin copy used only to run the matching pipeline must
-    # not leak an orphaned .m3u file behind a successful migration
-    assert builtin.removed == [("matched-1", _StubMediaType.PLAYLIST)]
-
-
-def test_migrate_playlist_removes_throwaway_builtin_playlist_when_migration_raises() -> None:
-    import asyncio
-
-    builtin = _BuiltinProvider()
-    matched_track = _Track([_Mapping("spotify", "spotify1", "dest-track-1")])
-    ctl, _calls = _playlist_bridge_provider()
-    ctl.mass = _migrate_mass(builtin, _MigratePlaylistsController([matched_track]))
-
-    playlist = _Playlist("10", "My Playlist", [])
-    destination = _Destination(fail=True)
-
-    with pytest.raises(_StubMusicAssistantError, match="rejected the migrated tracks"):
-        asyncio.run(ctl._migrate_playlist(playlist, destination, "My Playlist"))
-
-    # cleanup must still run (via finally) even though the migration itself raised
-    assert builtin.removed == [("matched-1", _StubMediaType.PLAYLIST)]
+def test_the_stubbed_match_policy_matches_the_pinned_models() -> None:
+    enums = (ROOT / "tests" / "fixtures" / "music_assistant_models_enums_1_1_264.py").read_text(encoding="utf-8")
+    block = enums.split("class PlaylistMatchPolicy(StrEnum):", 1)[1].split("\nclass ", 1)[0]
+    values = set(re.findall(r'^    [A-Z_]+ = "([a-z_]+)"$', block, flags=re.MULTILINE))
+    assert values == {member.value for member in _StubPlaylistMatchPolicy}
 
 
 class _ArchivePlaylistsController:
@@ -1486,6 +1877,19 @@ class _ArchivePlaylistsController:
         self._fail_item_ids = fail_item_ids or set()
         self.exported: list[str] = []
         self.imported: list[tuple[str, bool]] = []
+        self.owners: list[str | None] = []
+
+    @staticmethod
+    def _acting_user_id():
+        user = _ACTING_USER.get()
+        return user.user_id if user else None
+
+    async def library_items(self, *, limit, offset, summary):
+        # as on the server: without a user every playlist is listed
+        assert summary is False
+        user_id = self._acting_user_id()
+        visible = [p for p in self._playlists if user_id is None or p.private_to in (None, user_id)]
+        return visible[offset : offset + limit]
 
     async def iter_library_items(self):
         for playlist in self._playlists:
@@ -1499,13 +1903,22 @@ class _ArchivePlaylistsController:
 
     async def import_playlist(self, m3u_data, library_matching=False):
         self.imported.append((m3u_data, library_matching))
+        self.owners.append(self._acting_user_id())
         return _Playlist(f"new-{m3u_data}", m3u_data, [])
 
 
-def _archive_provider(playlists, fail_item_ids=None):
+def _archive_provider(playlists, fail_item_ids=None, users=("ann",)):
     ctl, calls = _playlist_bridge_provider()
     controller = _ArchivePlaylistsController(playlists, fail_item_ids)
-    ctl.mass = type("Mass", (), {"music": type("Music", (), {"playlists": controller})()})()
+    accounts = {user.user_id: user for user in (_User(u) if isinstance(u, str) else u for u in users)}
+
+    async def get_user(user_id):
+        return accounts.get(user_id)
+
+    ctl.mass = SimpleNamespace(
+        music=SimpleNamespace(playlists=controller),
+        webserver=SimpleNamespace(auth=SimpleNamespace(get_user=get_user)),
+    )
     return ctl, controller, calls
 
 
@@ -1522,7 +1935,7 @@ def test_archive_playlists_skips_dynamic_builtin_only_mismatched_and_already_arc
     ]
     ctl, controller, calls = _archive_provider(playlists)
 
-    asyncio.run(ctl._archive_playlists("spotify"))
+    asyncio.run(ctl._archive_playlists("spotify", "ann"))
 
     # only playlist 6 is spotify-sourced, not dynamic, not builtin-only, and
     # its name is not already a builtin playlist (playlist 4 shares its name
@@ -1551,7 +1964,7 @@ def test_archive_playlists_reports_a_failure_and_continues() -> None:
     ctl, controller, calls = _archive_provider(playlists, fail_item_ids={"1"})
 
     # a single bad playlist must not abort the run: the second is still archived
-    asyncio.run(ctl._archive_playlists(None))
+    asyncio.run(ctl._archive_playlists(None, "ann"))
 
     assert controller.exported == ["1", "2"]
     assert len(controller.imported) == 1
@@ -1560,6 +1973,68 @@ def test_archive_playlists_reports_a_failure_and_continues() -> None:
     assert "Archived: 1" in report
     assert "Failed: 1" in report
     assert "Bad Playlist" in report
+
+
+def test_archive_playlists_acts_as_the_user_that_asked_for_it() -> None:
+    """The task worker clears the user context, and a run without a user sees everything."""
+    playlists = [
+        _Playlist("1", "Ann's secret", [_Mapping("spotify", "spotify--ann")], private_to="ann"),
+        # Ann's private local playlist must not make Bob's of the same name count as archived
+        _Playlist("2", "Party", [_Mapping("builtin", "builtin")], private_to="ann"),
+        _Playlist("3", "Party", [_Mapping("spotify", "spotify--bob")], private_to="bob"),
+        # more than one page, so the listing must be read to its end
+        *(_Playlist(str(n), f"Mix {n}", [_Mapping("tidal", "tidal--home")]) for n in range(10, 520)),
+    ]
+    ctl, controller, calls = _archive_provider(playlists, users=("ann", "bob"))
+    queued = []
+    ctl.mass.tasks = type("Tasks", (), {"run_background_task": lambda self, **kwargs: queued.append(kwargs)})()
+
+    async def ask(user):
+        _ACTING_USER.set(user)
+        await ctl.archive_playlists(None)
+
+    asyncio.run(ask(_User("bob")))
+    # the handler runs in the worker's context, which has no user
+    asyncio.run(queued[0]["handler"]())
+
+    assert queued[0]["user_id"] == "bob"
+    assert controller.exported == ["3", *(str(n) for n in range(10, 520))]
+    assert set(controller.owners) == {"bob"}
+    assert "secret" not in str(calls)
+
+    # a second member gets a run of its own instead of the first one's task
+    asyncio.run(ask(_User("ann")))
+    assert queued[1]["task_id"] != queued[0]["task_id"]
+
+
+def test_archive_playlists_does_not_take_another_members_copy_for_its_own() -> None:
+    local, spotify = [_Mapping("builtin", "builtin")], [_Mapping("spotify", "spotify--bob")]
+    playlists = [
+        # Ann's copy of her own "Workout" is shared with members, so Bob sees it
+        _Playlist("1", "Workout", local, owner="ann"),
+        _Playlist("2", "Workout", spotify),
+        # his own copy, and one from before 2.11 that belongs to the whole home
+        _Playlist("3", "Party", local, owner="bob"),
+        _Playlist("4", "Party", spotify),
+        _Playlist("5", "Chill", local),
+        _Playlist("6", "Chill", spotify),
+    ]
+    ctl, controller, _calls = _archive_provider(playlists, users=("ann", "bob"))
+    asyncio.run(ctl._archive_playlists(None, "bob"))
+    assert controller.exported == ["2"]
+
+
+def test_archive_playlists_refuses_an_account_that_lost_its_rights() -> None:
+    playlists = [_Playlist("1", "Mix", [_Mapping("spotify", "spotify1")])]
+    # removed or disabled, or demoted, while the task was waiting
+    for users in ((), (_User("ann", scopes=()),)):
+        ctl, controller, _calls = _archive_provider(playlists, users=users)
+        with pytest.raises(_StubInsufficientPermissionsError, match="no longer"):
+            asyncio.run(ctl._archive_playlists(None, "ann"))
+        assert controller.exported == []
+    # and there is no run without a user at all
+    with pytest.raises(_StubInsufficientPermissionsError, match="requires a user"):
+        asyncio.run(ctl.archive_playlists(None))
 
 
 def test_archive_playlists_task_id_is_deterministic_for_source_provider() -> None:
@@ -1575,14 +2050,18 @@ def test_archive_playlists_task_id_is_deterministic_for_source_provider() -> Non
 
     ctl.mass = type("Mass", (), {"tasks": _Tasks()})()
 
-    asyncio.run(ctl.archive_playlists("spotify"))
-    asyncio.run(ctl.archive_playlists("spotify"))
-    asyncio.run(ctl.archive_playlists(None))
+    async def ask(source_provider):
+        _ACTING_USER.set(_User("ann"))
+        await ctl.archive_playlists(source_provider)
 
-    # same source_provider -> same task id, so a double-click is deduped by
+    asyncio.run(ask("spotify"))
+    asyncio.run(ask("spotify"))
+    asyncio.run(ask(None))
+
+    # same user and source_provider -> same task id, so a double-click is deduped by
     # the tasks controller instead of starting a second overlapping run
-    assert captured[0]["task_id"] == captured[1]["task_id"] == "playlist_bridge_archive_spotify"
-    assert captured[2]["task_id"] == "playlist_bridge_archive_all"
+    assert captured[0]["task_id"] == captured[1]["task_id"] == "playlist_bridge_archive_ann_spotify"
+    assert captured[2]["task_id"] == "playlist_bridge_archive_ann_all"
     # a long bulk job must never jump ahead of interactive tasks
     assert captured[0].get("priority", False) is False
 

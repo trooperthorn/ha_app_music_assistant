@@ -72,7 +72,7 @@ EDITS: list[tuple[str, str]] = [
         "        await self.hass.call_service(\n"
         '            domain="media_player",\n'
         '            service="select_source",\n'
-        '            target={"entity_id": self.player_id},\n'
+        '            target={"entity_id": self.protocol_id},\n'
         '            service_data={"source": source},\n'
         "        )\n"
         "\n"

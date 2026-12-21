@@ -1,5 +1,179 @@
 # Decisions
 
+## Server 2.11.1, stage 1: pins, fixtures, one retirement, the small ports (2026-12-20)
+
+2.11 is a port, not a rename. Players became protocol objects
+(`SendspinBasePlayer` and `HomeAssistantPlayer` subclass `PlayerProtocol`,
+their id is `protocol_id`), `providers/sendspin_source/` folded into
+`providers/sendspin/sources.py`, aiosendspin went 11.0.0 -> 14.0.0, the
+models 1.1.205 -> 1.1.264, and the library schema 58 -> 76. The work is
+staged; this entry covers the first stage and the image does not build until
+the rest lands, because an unported anchor patch fails the build by design.
+
+Done here:
+
+- Fixtures are the 2.11.1, aiosendspin 14.0.0 and models 1.1.264 sources.
+  `sendspin_source_provider_2_10_15.py` became `sendspin_sources_2_11_1.py`.
+- `sendspin_controller_switch` is retired: aiosendspin's
+  `ControllerGroupRole._get_supported_commands` advertises `switch` itself. A
+  test pins that against the aiosendspin fixture.
+- `sendspin_cast_delay` re-anchors on `if self.supports_static_delay:` and
+  recognises a Cast bridge through the Chromecast provider's bridge manager,
+  as the module itself does, because `underlying_player_id` is gone.
+- `sendspin_discovery_status` reads `self.server_port`; the
+  `SENDSPIN_SERVER_PORT` constant was removed. The old test injected that
+  name, so it would have passed against a patch that fails when called.
+- `hass_source_select` targets `self.protocol_id`.
+- `sendspin_non_audio_clients` shrank to what upstream still lacks: the
+  unknown-role fallback and the browser display marking. Controller-only
+  clients now get upstream's `CONTROLLER` type with `SET_MEMBERS`, not the
+  fork's featureless display.
+- `sendspin_availability` applies unchanged; `sendspin_timing_status` did too,
+  but no longer had its effect (stage 4).
+- `playlist_bridge` lost its migration (see
+  [playlist-bridge-vs-upstream.md](playlist-bridge-vs-upstream.md)); the
+  version tripwire that demanded this review is removed with it.
+- The recovery verifier is pinned to 2.11.1 and schema 76. The server ID and
+  Fernet key are still read from `settings.json` the same way.
+
+`privileged` stays `[SYS_ADMIN, DAC_READ_SEARCH]`. Upstream removed both
+from its stable app on 2026-12-17 ("Drop the mount privileges from the
+stable app", home-assistant-addon #52) and `privileged` was a synced key, so
+the sync dropped them here too. This app's drive wrapper still mounts the
+music drive and runs `rsync` over it, so the two are now appended through
+`EXTRA_LIST_ITEMS` and survive upstream's removal.
+
+`SERVER_EXPECTS_FRONTEND` is 2.17.405.post1. The server now pins its
+frontend as a release wheel URL, not `==`, which the sync script's pattern
+did not match, so the recorded value had silently stayed at 2.17.297.
+
+Stage 2, the same day, ported the five patches stage 1 left failing:
+
+- `sendspin_opus_bitrate`: the server half anchors on the playback quality
+  entry, which replaced the preferred format and sample rate entries. The
+  bitrate entry is hidden for a bridge, as the quality entry is.
+- `artist_bio_provenance`: 2.11 ranks whole metadata sources in
+  `_apply_fresh_values`, which does not know the provider. Each artist source
+  is stamped with `description_source` before it is ranked, the winner's
+  stamp and the observation time are written with the description, and a
+  `manual` biography is skipped by the selection. The method is shared with
+  albums and tracks; their sources are not stamped, so nothing is attributed.
+- `sendspin_cast_status`: 2.11 serves a player's `extra_attributes` from its
+  device protocol only, so the state is written to the device protocol of
+  the player the Cast protocol is attached to (the Cast protocol itself until
+  it is attached). 2.11 already fails the waiting command on a launch
+  timeout; the patch only adds the state there.
+- `sendspin_source_status`: the commands register from `SendspinSources`,
+  keep their `sendspin_source/` names, and report the fixed
+  `TARGET_LATENCY_MS`. Source URIs carry the Sendspin provider's instance.
+- `play_source_steer`: prepending the steer to `preferred_providers` would
+  do nothing in 2.11, where "preferred" is the set of the user's own
+  accounts and a pinned copy ranks first. The steer becomes that pin. Like
+  the server's audiobook pin it switches off quality upgrades and per-track
+  ranking for the item. A strict request is filtered to its provider and
+  fails before the server searches other providers. A test runs the server's
+  own `_sort_key` to hold the ranking assumption.
+
+Stage 3, the same day, moved Library Enrichment to 2.11.1. Every server call
+it makes was compared between the two tags; only the Spotify adapter needed
+code.
+
+- 2.11 removed `_get_auth_info`. The adapter takes the token from `login()`
+  for the global session and `login_dev()` for the developer one, and still
+  passes it to `_get_data` as `auth_info`. That is no longer optional: 2.11
+  picks the session by throttler state and request priority and re-sends a
+  failed developer request on the global session, so a request without a
+  pinned token could be answered for the other account. A test reads the
+  pinned `session.py` for the line that honours a passed token.
+- `_get_auth_info` fell back to the global login when the developer login
+  failed. `login_dev()` turns the developer session off and raises; the
+  adapter reports that as a session change and captures nothing.
+- No change was needed for the builtin playlist hooks (`_get_playlist_lock`,
+  `_read_m3u_file`, `_write_m3u_file`), `parse_m3u`, the task controller or
+  the auth context variables.
+- Left as is: `mass.music.providers` now lists only the sources the bound
+  user may see under 2.11's per-provider access, with no admin exception, so
+  an administrator cannot archive from another user's private Spotify
+  account. The plugin's own `provider_filter` checks never match now, since
+  `get_user` no longer fills that field; the server's filter does the work.
+- Left as is: a mirror playlist created through `import_playlist` is now
+  owned by the administrator who applied it and shared with members, not
+  guests. Before 2.11 playlists had no owner. The plugin's direct M3U
+  rewrite does not go through 2.11's `check_edit_allowed`.
+
+Stage 4, 2026-12-21, closed two items stages 1 to 3 had left open. Both were
+checked against the modules inside the pinned server image, not only fixtures.
+
+- `sendspin_timing_status`: a Cast bridge reports its timing on its own
+  Sendspin protocol, and 2.11 publishes the device protocol's attributes
+  only. `Player._extra_attributes` now adds the timing keys of the other
+  attached protocols. Reading them there, rather than writing them to the
+  device protocol, means they go when the bridge is detached. The client is
+  also only followed once its protocol is attached, so a value the role
+  already holds by then is taken over, unless it equals the role's default
+  and may never have been reported.
+- Local-only playlists had never worked, on 2.10 either. The marker is on the
+  tracks, but the play request names only the playlist, so nothing read it;
+  2.11 also leaves entries of a builtin playlist unpinned, so the best
+  quality source won. It is now read in `build_queue_item`, which every
+  queued track passes through. Three more defects hid behind that one:
+  - The plugin wrote only the marker. The server takes the `#EXTPROV` lines
+    as all of an entry's sources, so the entry had no playable copy. The
+    local copy is now listed next to the marker.
+  - The server writes `#EXTPROV` back with seven fields, which the plugin's
+    check of the saved file did not accept, so applying a local-only policy
+    always ended as "outcome uncertain". The test's stand-in for the server
+    returned the text unchanged; it now returns the saved form.
+  - The builtin provider swaps an entry whose source is away for its library
+    item, and its startup repair replaces the sources of a bare entry. Both
+    dropped the marker and brought in the streaming copies. Both now keep it.
+
+An audit of all fork code against the 2.11.1 source, also 2026-12-21, found
+six more defects. Every patch was then applied twice in the pinned image and
+the patched modules imported there.
+
+- `playlist_bridge`: 2.11 runs a background task without a user, and the
+  server takes that for a trusted internal caller. Archiving therefore copied
+  every member's private playlists into playlists of the whole home. The run
+  now acts as the user that asked for it, checks the account again when it
+  starts, lists with `library_items` (which filters by user, as
+  `iter_library_items` does not) and has a task id per user. Another member's
+  copy of the same name no longer counts as already archived. Reproduced and
+  confirmed fixed with two accounts on the real server.
+- `sendspin_cast_status`: in 2.11 a refused and an unanswered launch end in
+  the helper that also handles unsupported audio, so all three were reported
+  as `audio_unsupported`. It is now published only by the unsupported path.
+  The state also outlived its bridge, because it moved to a protocol that
+  stays; stopping the bridge removes it, except the reason that ended it.
+- `artist_bio_provenance`: any overwrite counted as an edit by hand, and a
+  refresh overwrites too, so a refreshed biography was marked `manual` and
+  never updated again. Only a saved library item is an edit now. A biography
+  marked by mistake before this cannot be told from a real edit and stays as
+  it is until it is cleared or edited.
+- Library Enrichment: Spotify answers a developer session without an error
+  but without the items of a playlist the user does not own. The capture
+  stored that as a complete, empty version. It now starts over in the global
+  session, as the server does.
+- `folder_browser` offered `/share` and `/music`, which the 2.11 setup of a
+  Local files source refuses. It now lists the server's storage locations.
+
+One patch is new, `library_last_played`, for the library manager's Last
+played column. The models are edited rather than the listings: the row
+already holds the value and is turned into the model by field name, so the
+field alone is enough. It can go once upstream sends the time for more than
+tracks; a test on the pinned model says so.
+
+Still open:
+
+- Library Enrichment has not captured from a live Spotify account on 2.11.1.
+- The startup repair rewrites bare entries, so a playback playlist it has
+  touched no longer matches the digest the plugin stored, and applying again
+  asks to reconcile it. That is as before and applies to every policy.
+- Nothing here has run on a live server.
+
+The app pins fork frontend v2026.12.21.3, built on the
+2.17.405.post1 this server expects.
+
 ## Server 2.10.15: a rename of the 2.10.14 move, no anchor changes (2026-12-06)
 
 2.10.15 shipped before the 2.10.14 move merged, and the sync always takes the

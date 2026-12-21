@@ -40,7 +40,7 @@ from .itunes_zip import ITunesZipImportError, inspect_itunes_zip
 from .spotify import SpotifyCaptureError, capture_playlist, preview_playlist
 from .store import ArchiveStore
 
-SUPPORTED_SERVER = "2.10.15"
+SUPPORTED_SERVER = "2.11.1"
 MAX_ITUNES_ZIP_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_ITUNES_APPLY_OCCURRENCES = 10000
 
@@ -860,8 +860,8 @@ class LibraryEnrichmentProvider(PluginProvider):
         return subscription["id"], self._store.begin_capture(subscription["id"], preview["snapshot_id"])
 
     async def _run_capture(self, user_id, job_id, instance_id, playlist_id, preview, max_items):
-        # MA 2.10.15's queue records user_id but does not restore its context when
-        # a worker slot becomes available. Refresh permissions and bind explicitly.
+        # MA 2.11.1's task worker clears the user context before every handler.
+        # Refresh permissions and bind explicitly.
         try:
             user = await self.mass.webserver.auth.get_user(user_id)
         except BaseException:
@@ -2649,7 +2649,11 @@ class LibraryEnrichmentProvider(PluginProvider):
                 m3u_rows = []
                 for projected, uri in zip(preview["rows"], uris, strict=True):
                     if projected["strict_provider"]:
+                        # the server takes an entry's #EXTPROV lines as all its sources, so the
+                        # local copy is listed next to the marker
+                        instance_id, item_id = uri.split("://track/", 1)
                         m3u_rows.append(f"#EXTPROV:local_only||{projected['strict_provider']}\n")
+                        m3u_rows.append(f"#EXTPROV:{instance_id.split('--', 1)[0]}||{item_id}||{instance_id}\n")
                     m3u_rows.append(f"{uri}\n")
                 m3u = "#EXTM3U\n#PLAYLIST:" + preview["name"] + "\n" + "".join(m3u_rows)
                 expected = [(uri, projected["strict_provider"]) for projected, uri in zip(preview["rows"], uris, strict=True)]
@@ -2659,7 +2663,8 @@ class LibraryEnrichmentProvider(PluginProvider):
                     for raw_line in raw.splitlines():
                         line = raw_line.strip()
                         if line.startswith("#EXTPROV:local_only||"):
-                            pending_strict = line.removeprefix("#EXTPROV:local_only||")
+                            # the server writes the line back with its optional fields
+                            pending_strict = line.removeprefix("#EXTPROV:local_only||").split("||", 1)[0]
                         elif line and not line.startswith("#"):
                             persisted.append((line, pending_strict))
                             pending_strict = None

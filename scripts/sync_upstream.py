@@ -73,6 +73,10 @@ EXTRA_LIST_ITEMS: dict[str, tuple[str, ...]] = {
     "backup_exclude": ("webrtc_private_key.pem",),
     # the backup task writes under /share
     "map": ("share:rw",),
+    # Upstream dropped both at 2.11.1 (home-assistant-addon #52, "Drop the
+    # mount privileges from the stable app"). The drive wrapper still mounts
+    # the music drive and rsyncs it, so this app keeps them (docs/security.md).
+    "privileged": ("SYS_ADMIN", "DAC_READ_SEARCH"),
 }
 # Entries this app adds to an upstream mapping (options and their schema), so
 # upstream's own additions keep arriving while ours stay: the music drive the
@@ -129,7 +133,11 @@ FORK_TAG = re.compile(r"^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$")
 WHEEL = re.compile(r"^music_assistant_frontend-.*\.whl$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 # the server's own pin of the package this app replaces
-FRONTEND_PIN = re.compile(r'"music-assistant-frontend==([0-9][^"]*)"')
+# either "==2.17.297" or, from 2.10.x on, a release wheel URL whose tag is the version
+FRONTEND_PIN = re.compile(
+    r'"music-assistant-frontend(?:==| @ https://github\.com/music-assistant/frontend/releases/download/)'
+    r'([0-9][0-9A-Za-z.]*)["/]'
+)
 
 
 def fetch(url: str, *, binary: bool = False) -> bytes | str:

@@ -1,9 +1,11 @@
-"""Bounded raw playlist reads through Spotify's pinned 2.10.15 provider.
+"""Bounded raw playlist reads through Spotify's pinned 2.11.1 provider.
 
 No MA item hydration, independent HTTP session, or remote writes. Credentials stay
 inside the existing provider, whose normal refresh may persist rotated tokens.
-Private hooks are intentionally limited to those verified in server e30a4974 and
-re-checked unchanged at the 2.10.15 tag.
+Private hooks are intentionally limited to those read at the 2.11.1 tag. That
+server chooses the session of a request by throttler state and request priority,
+not only by the flag passed in, so every request here carries the token it was
+checked against: without it the server could answer with the other session's token.
 """
 
 from __future__ import annotations
@@ -21,12 +23,16 @@ class SpotifyCaptureError(ValueError):
         self.reason = reason
 
 
+class _ItemsWithheld(Exception):
+    """The developer session answered, but without the playlist's items."""
+
+
 def _validate(provider: Any, playlist_id: str, max_items: int) -> None:
     if not isinstance(playlist_id, str) or not re.fullmatch(r"[A-Za-z0-9]{22}", playlist_id):
         raise SpotifyCaptureError("A concrete Spotify playlist ID is required (Liked Songs is unsupported)")
     if type(max_items) is not int or not 1 <= max_items <= 10000:
         raise SpotifyCaptureError("Capture limit must be between 1 and 10000")
-    for hook in ("_get_data", "_get_auth_info", "_playlist_requires_global_token", "_set_playlist_requires_global_token"):
+    for hook in ("_get_data", "login", "login_dev", "_playlist_requires_global_token", "_set_playlist_requires_global_token"):
         if not callable(getattr(provider, hook, None)):
             raise SpotifyCaptureError("Spotify provider is incompatible with the pinned capture adapter")
 
@@ -42,7 +48,15 @@ class _Session:
     async def request(self, endpoint: str, **kwargs: Any) -> dict[str, Any]:
         if bool(self.provider.dev_session_active) != self.dev_active:
             raise SpotifyCaptureError("Spotify session selection changed during capture")
-        auth = await self.provider._get_auth_info(use_global_session=self.use_global)
+        try:
+            auth = await (self.provider.login() if self.use_global or not self.dev_active else self.provider.login_dev())
+        except Exception:
+            # a failed developer login turns that session off instead of falling back to the global one
+            if bool(self.provider.dev_session_active) != self.dev_active:
+                raise SpotifyCaptureError(
+                    "Spotify session selection changed during authentication", reason="session_changed"
+                ) from None
+            raise
         if bool(self.provider.dev_session_active) != self.dev_active:
             raise SpotifyCaptureError("Spotify session selection changed during authentication", reason="session_changed")
         if not isinstance(auth, dict) or not isinstance(auth.get("access_token"), str) or not auth["access_token"]:
@@ -56,7 +70,7 @@ class _Session:
             # Bind this response to the token whose account was checked. In-flight
             # expiry may exhaust upstream retries; failing closed is preferable to
             # silently switching authorization during a response. Normal proactive
-            # refresh still runs through _get_auth_info before every request.
+            # refresh still runs through the provider's login before every request.
             endpoint, use_global_session=self.use_global, auth_info=auth, **kwargs
         )
         if bool(self.provider.dev_session_active) != self.dev_active:
@@ -124,7 +138,7 @@ async def _read(provider: Any, playlist_id: str, max_items: int, capture: bool, 
         except Exception as exc:
             # Exactly the pinned provider's restricted-playlist fallback; restart the whole
             # traversal so observations from two authorization contexts cannot be combined.
-            if exc.__class__.__name__ != "MediaNotFoundError":
+            if not isinstance(exc, _ItemsWithheld) and exc.__class__.__name__ != "MediaNotFoundError":
                 raise
             if use_global or not provider.dev_session_active or attempt:
                 raise SpotifyCaptureError("Playlist is unavailable or access is denied", reason="source_inaccessible") from None
@@ -138,7 +152,13 @@ async def _read_session(provider: Any, playlist_id: str, max_items: int, capture
     session = _Session(provider, use_global)
     account = await session.account()
     endpoint = f"playlists/{playlist_id}"
-    before = _metadata(await session.request(endpoint), max_items)
+    # The server reads a playlist globally when the developer session leaves its items out,
+    # which Spotify does without an error for playlists the user does not own.
+    may_withhold = session.dev_active and not use_global
+    playlist = await session.request(endpoint)
+    if may_withhold and playlist.get("items") is None and playlist.get("tracks") is None:
+        raise _ItemsWithheld
+    before = _metadata(playlist, max_items)
     result = {**before, "account_id": account, "provider_instance_id": provider.instance_id, "source_playlist_id": playlist_id}
     if not capture:
         if await session.account() != account:
@@ -160,6 +180,8 @@ async def _read_session(provider: Any, playlist_id: str, max_items: int, capture
             or len(rows) != limit
         ):
             raise SpotifyCaptureError("Playlist pagination was incomplete or changed")
+        if may_withhold and not any(isinstance(row, dict) and (row.get("item") or row.get("track")) for row in rows):
+            raise _ItemsWithheld
         # Preserve every wrapper verbatim, including nulls, repeated tracks, episodes,
         # local entries and unavailable placeholders; list index is source occurrence order.
         occurrences.extend(_occurrence(offset + index, row) for index, row in enumerate(rows))

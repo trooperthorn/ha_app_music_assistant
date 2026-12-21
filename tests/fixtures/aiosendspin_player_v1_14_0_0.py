@@ -29,10 +29,12 @@ from aiosendspin.models.core import (
 )
 from aiosendspin.models.player import (
     PLAYER_AUDIO_HEADER_SIZE,
+    MultichannelGroup,
     PlayerCommandPayload,
     PlayerStatePayload,
     StreamStartPlayer,
     SupportedAudioFormat,
+    multichannel_group_violation,
 )
 from aiosendspin.models.types import PlayerCommand
 from aiosendspin.server.audio import AudioFormat, BufferTracker
@@ -56,6 +58,7 @@ from aiosendspin.server.roles.player.capabilities import (
 from aiosendspin.server.roles.player.events import (
     ClientFormatChangedEvent,
     MinBufferChangedEvent,
+    MultichannelGroupChangedEvent,
     OutputDelayChangedEvent,
     RequiredLeadTimeChangedEvent,
     VolumeChangedEvent,
@@ -80,7 +83,6 @@ class PlayerPersistentState:
     muted: bool = False
     buffer_tracker: BufferTracker | None = None
     buffer_capacity_scale: float = 1.0
-    max_duration_us: int = 30_000_000
     disconnect_time_us: int | None = None
     buffer_reset_handle: asyncio.TimerHandle | None = None
     output_delay_ms: int = 0
@@ -89,6 +91,7 @@ class PlayerPersistentState:
     state_supported_commands: list[PlayerCommand] = field(default_factory=list)
     preferred_format_override: AudioFormat | None = None
     preferred_codec_override: AudioCodec | None = None
+    multichannel_group: MultichannelGroup | None = None
 
 
 class PlayerV1Role(Role):
@@ -142,6 +145,8 @@ class PlayerV1Role(Role):
         self._pending_stream_start = False
         # Last format announced to the client via stream/start.
         self._last_sent_format: tuple[AudioCodec, int, int, int, str | None] | None = None
+        # Format announced by the stream/start before the last one.
+        self._previous_sent_format: tuple[AudioCodec, int, int, int, str | None] | None = None
         # End timestamp of the last audio chunk sent in the current stream.
         self._sent_end_us: int | None = None
 
@@ -377,6 +382,7 @@ class PlayerV1Role(Role):
         )
         self.send_message(stream_start)
         self._stream_started = True
+        self._previous_sent_format = self._last_sent_format
         self._last_sent_format = current_format
 
     def on_audio_chunk(self, chunk: AudioChunk) -> None:
@@ -418,10 +424,17 @@ class PlayerV1Role(Role):
 
     def on_stream_clear(self) -> None:
         """Send stream/clear for an active stream and reset buffer-tracking state."""
-        if not self.has_connection():
+        connection = self._client.connection
+        if connection is None:
             return
 
         if self._stream_started:
+            dropped = connection.drop_queued_in_place_stream_start(self.role_family)
+            # The client keeps the format of the stream/start it received last.
+            if dropped == 1:
+                self._last_sent_format = self._previous_sent_format
+            elif dropped > 1:
+                self._last_sent_format = None
             self.send_message(StreamClearMessage(payload=StreamClearPayload(roles=["player"])))
         self._pending_stream_start = False
         self._sent_end_us = None
@@ -499,6 +512,11 @@ class PlayerV1Role(Role):
     @output_delay_ms.setter
     def output_delay_ms(self, value: int) -> None:
         self._state().output_delay_ms = value
+
+    @property
+    def multichannel_group(self) -> MultichannelGroup | None:
+        """The multichannel group this player reports, None when it reports none."""
+        return self._state().multichannel_group
 
     @property
     def required_lead_time_ms(self) -> int:
@@ -584,6 +602,35 @@ class PlayerV1Role(Role):
                     player=PlayerCommandPayload(
                         command=command,
                         output_delay_ms=delay_ms,
+                    )
+                )
+            )
+        )
+
+    def set_multichannel_group(self, group: MultichannelGroup | None) -> None:
+        """Store `group` on the player, or remove its multichannel group with None.
+
+        Does nothing unless the player lists `set_multichannel_group`. Raises ValueError
+        when `group` breaks the spec's limits, or gives the player more than one speaker
+        while none of its `supported_formats` has that many channels.
+        """
+        if group is not None:
+            if (violation := multichannel_group_violation(group)) is not None:
+                raise ValueError(f"multichannel_group {violation}")
+            speakers = len(group.speakers)
+            support = self._client.info.player_support
+            formats = support.supported_formats if support is not None else []
+            if speakers > 1 and not any(fmt.channels == speakers for fmt in formats):
+                raise ValueError(f"player has no supported format with {speakers} channels")
+        if PlayerCommand.SET_MULTICHANNEL_GROUP not in self.state_supported_commands:
+            return
+
+        self._client.send_message(
+            ServerCommandMessage(
+                payload=ServerCommandPayload(
+                    player=PlayerCommandPayload(
+                        command=PlayerCommand.SET_MULTICHANNEL_GROUP,
+                        multichannel_group=group,
                     )
                 )
             )
@@ -733,13 +780,15 @@ class PlayerV1Role(Role):
         # DEPRECATED(spec-pr-164): remove in aiosendspin <version>
         if state.legacy_delay_key:
             reasons.append(f"used the pre-rename '{state.legacy_delay_key}' key")
-        if state.ignored_commands:
-            reasons.append("declared unrecognized supported_commands")
         # DEPRECATED(spec-pr-164): remove in aiosendspin <version>
         if state.supported_commands and PlayerCommand.SET_STATIC_DELAY in state.supported_commands:
             reasons.append("declared the pre-rename 'set_static_delay' command")
         if state.format is not None and not self._is_declared_format(state.format):
             reasons.append("preferred a format not in the client's declared supported_formats")
+        if state.multichannel_group is not None and (
+            violation := multichannel_group_violation(state.multichannel_group)
+        ):
+            reasons.append(f"reported an invalid multichannel_group: {violation}")
         return reasons
 
     def on_client_state(self, payload: ClientStatePayload) -> None:
@@ -788,6 +837,7 @@ class PlayerV1Role(Role):
 
         self._apply_state_timing(state)
         self._apply_state_format(state)
+        self._apply_state_multichannel_group(state)
 
     def on_initial_client_state(self, payload: ClientStatePayload) -> None:
         """Apply the timing and preferred format the stream join schedules and announces with."""
@@ -932,6 +982,17 @@ class PlayerV1Role(Role):
             if self._is_declared_format(state.format):
                 self._set_client_format(state.format)
 
+    def _apply_state_multichannel_group(self, state: PlayerStatePayload) -> None:
+        """Store the multichannel group of a client/state player object, emitting a change."""
+        group = state.multichannel_group
+        # An invalid one was flagged by client_state_deviations and keeps the stored one.
+        if group is not None and multichannel_group_violation(group) is not None:
+            return
+        if group == self.multichannel_group:
+            return
+        self._state().multichannel_group = group
+        self.emit_client_event(MultichannelGroupChangedEvent(multichannel_group=group))
+
     def _set_client_format(self, audio_format: SupportedAudioFormat | None) -> None:
         """Store the client's format preference and apply it when it changed."""
         if audio_format == self._client_format:
@@ -985,7 +1046,7 @@ class PlayerV1Role(Role):
 
         capacity = int(support.buffer_capacity * state.buffer_capacity_scale)
         capacity = max(1, capacity)
-        max_duration_us = state.max_duration_us
+        max_duration_us = self._client._server.player_max_buffer_duration_ms * 1000  # noqa: SLF001
 
         if state.buffer_tracker is None:
             state.buffer_tracker = BufferTracker(

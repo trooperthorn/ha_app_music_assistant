@@ -16,8 +16,8 @@
 # All four arguments are declared here, before the first FROM, so they are in
 # global scope: BuildKit refuses variable expansion in COPY --from, and the
 # supported way to keep uv's reference maintainable is to name it as a stage.
-ARG SERVER_VERSION="2.10.15"
-ARG SERVER_DIGEST="sha256:cb79972cb4b0ee5bc34430fdfc068d0b28cf839922a5999cb8e22166c9a56cb8"
+ARG SERVER_VERSION="2.11.1"
+ARG SERVER_DIGEST="sha256:bc5fc89e943cd4821ee8af1c810a426c95121d9021cc4d8c7fd1105463bf84cc"
 ARG UV_VERSION="0.12.13"
 ARG UV_DIGEST="sha256:b485bd65cc2cf1c9a93b3554012c9c3778cf7b1b5fd3d3096ce9e1226c97e1e6"
 
@@ -30,9 +30,9 @@ FROM ghcr.io/music-assistant/server:${SERVER_VERSION}@${SERVER_DIGEST}
 
 # release tag on trooperthorn/HA_int_MA-UI, the wheel it carries and its
 # sha256; empty FRONTEND_WHEEL keeps the upstream frontend (bootstrap only)
-ARG FRONTEND_RELEASE="v2026.12.06.1"
-ARG FRONTEND_WHEEL="music_assistant_frontend-2026.12.6.1-py3-none-any.whl"
-ARG FRONTEND_SHA256="c06a7ce20266901ac7beb408b3bc39e4929ba159e39f6df5772b48dcb39dd1b8"
+ARG FRONTEND_RELEASE="v2026.12.21.3"
+ARG FRONTEND_WHEEL="music_assistant_frontend-2026.12.21.3-py3-none-any.whl"
+ARG FRONTEND_SHA256="c6fba0ecedd9e77be83f683d8b3acd7a6648e802a87ff07e0d57af7a90b0e528"
 
 # The frontend version this server release pins for itself. The fork wheel is
 # installed over that package with --no-deps, so the server's own expectation
@@ -41,7 +41,7 @@ ARG FRONTEND_SHA256="c06a7ce20266901ac7beb408b3bc39e4929ba159e39f6df5772b48dcb39
 # not carry the upstream release it was built from, so this cannot prove
 # compatibility -- it keeps the pair in the build log and makes the server's
 # expectation move visibly in a sync diff.
-ARG SERVER_EXPECTS_FRONTEND="2.17.297"
+ARG SERVER_EXPECTS_FRONTEND="2.17.405.post1"
 
 COPY --from=uv /uv /bin/uv
 # build-time edits of the upstream server: see patches/*.py for what each one
@@ -92,11 +92,11 @@ RUN set -eu \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_cast_delay.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_cast_status.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_timing_status.py \
-    && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_controller_switch.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_discovery_status.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_non_audio_clients.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/sendspin_source_status.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/artist_bio_provenance.py \
+    && "$VIRTUAL_ENV/bin/python" /tmp/patches/library_last_played.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/playlist_bridge.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/folder_browser.py \
     && "$VIRTUAL_ENV/bin/python" /tmp/patches/library_trash.py \
